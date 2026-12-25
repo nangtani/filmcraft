@@ -5799,7 +5799,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
             TrackKind::Audio => filmcraft_project::EffectKind::AudioTransition,
         };
         let def = filmcraft_project::vtransition::find_transition(name, kind).ok_or_else(|| bad(CMD, format!("unknown transition `{name}` for this track")))?;
-        cur.effect = def.instance();
+        cur.effect = fresh_transition(def, q);
         cur.reverse = false;
     }
     let (lo, cut, hi) = edit::transitions::bounds(track, &cur).ok_or_else(|| bad(CMD, "the transition's clips are gone"))?;
@@ -5840,7 +5840,7 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
         && let Some(def) = cur.effect.def()
     {
-        cur.effect = def.instance();
+        cur.effect = fresh_transition(def, q);
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;
@@ -5877,6 +5877,17 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
 }
 
+/// A transition with its default settings. A plug-in's points are placed in the frame of `q`; the
+/// built-in ones keep "auto" and are placed by the renderer.
+fn fresh_transition(def: &filmcraft_project::EffectDef, q: &filmcraft_project::Sequence) -> filmcraft_project::EffectInstance {
+    let mut e = def.instance();
+    if def.id.starts_with(filmcraft_project::effect::PLUGIN_PREFIX) {
+        let frame = (q.settings.width, q.settings.height);
+        resolve_auto_points(&mut e, frame, frame);
+    }
+    e
+}
+
 fn apply_transition(s: &mut Session, p: &Value, kind: TrackKind) -> Result<Value> {
     if p.get("clip").is_none()
         && let Some(r) = crate::sequence_extras::apply_to_selection(s, p, kind)?
@@ -5898,7 +5909,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         .unwrap_or_else(|| if kind == TrackKind::Video { s.state.default_video_transition.clone() } else { s.state.default_audio_transition.clone() });
     let ekind = if kind == TrackKind::Video { filmcraft_project::EffectKind::VideoTransition } else { filmcraft_project::EffectKind::AudioTransition };
     let def = filmcraft_project::vtransition::find_transition(&eff_id, ekind).ok_or_else(|| bad("transition", format!("unknown transition `{eff_id}`")))?;
-    let mut instance = def.instance();
+    let mut instance = fresh_transition(def, s.active_sequence().ok_or(EngineError::NoSequence)?);
     if let Some(params) = p.get("params") {
         set_transition_params(&mut instance, params, "transition")?;
     }

@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use filmcraft_helper_host::plugin::{PluginHost, PluginImage};
+use filmcraft_helper_host::plugin::{PluginHost, PluginImage, TransitionSpan};
 
 use crate::clips::{ClipImage, ClipObj, Comps, Depth};
 use crate::ffi::*;
@@ -340,6 +340,8 @@ pub struct RenderCtx {
     params_cache: Mutex<HashMap<i64, ParamValues>>,
     /// The source's OFX frame range, asked of the host once ([`RenderCtx::frame_range`]).
     span: OnceLock<Option<(f64, f64)>>,
+    /// Where the transition lies, asked of the host once.
+    transition: OnceLock<Option<TransitionSpan>>,
 }
 
 impl RenderCtx {
@@ -373,6 +375,7 @@ impl RenderCtx {
             cache: Mutex::new(HashMap::new()),
             params_cache: Mutex::new(HashMap::new()),
             span: OnceLock::new(),
+            transition: OnceLock::new(),
         }
     }
 
@@ -399,10 +402,24 @@ impl RenderCtx {
         *self.span.get_or_init(|| self.with_host(|h| h.frame_range()).flatten().and_then(|(first, end)| span_frames(first, end, self.fps)))
     }
 
-    /// Whether OFX time `t` lies within the source's frames (always true when the range is
+    /// Where the transition being rendered lies; `None` for any other effect.
+    pub fn transition(&self) -> Option<TransitionSpan> {
+        *self.transition.get_or_init(|| self.with_host(|h| h.transition()).flatten())
+    }
+
+    /// [`RenderCtx::frame_range`] of clip `name`: in a transition both clips have their own.
+    pub fn clip_range(&self, name: &str) -> Option<(f64, f64)> {
+        match self.transition() {
+            Some(t) if name == CLIP_SOURCE_TO => span_frames(t.to_range.0, t.to_range.1, self.fps),
+            Some(t) if name == CLIP_OUTPUT => span_frames(0.0, t.duration, self.fps),
+            _ => self.frame_range(),
+        }
+    }
+
+    /// Whether OFX time `t` lies within the frames of clip `name` (always true when the range is
     /// unknown). The last frame lasts until `last + 1`, so sub-frame times inside it are fine.
-    pub fn in_frame_range(&self, t: f64) -> bool {
-        match self.frame_range() {
+    pub fn in_frame_range(&self, name: &str, t: f64) -> bool {
+        match self.clip_range(name) {
             Some((first, last)) => t.is_finite() && t >= first - 1.0e-6 && t < last + 1.0,
             None => true,
         }
@@ -467,7 +484,8 @@ impl RenderCtx {
             return self.src_now.clone();
         }
         // The source has no frames outside its range: fail the request instead of inventing one.
-        if clip.role == ClipRole::Input && !self.in_frame_range(t) {
+        let ranged = clip.role == ClipRole::Input || self.transition().is_some();
+        if ranged && !self.in_frame_range(name, t) {
             return None;
         }
         // Times closer than a thousandth of a frame share one cache entry.
@@ -631,9 +649,13 @@ impl Instance {
         // The real source range when the host knows it (retimers clamp to it), else the long
         // fallback; pooled instances are reset on every render.
         let range = ctx.frame_range();
-        let (first, last) = range.unwrap_or((0.0, UNKNOWN_LAST_FRAME));
-        self.obj.props.put_double(IE_EFFECT_DURATION, if range.is_some() { last - first + 1.0 } else { UNKNOWN_DURATION });
+        let duration = match ctx.transition() {
+            Some(t) => (t.duration * ctx.fps).round().max(1.0),
+            None => range.map_or(UNKNOWN_DURATION, |(first, last)| last - first + 1.0),
+        };
+        self.obj.props.put_double(IE_EFFECT_DURATION, duration);
         self.obj.each_clip(|c| {
+            let (first, last) = ctx.clip_range(&c.name).unwrap_or((0.0, UNKNOWN_LAST_FRAME));
             c.props.put_double(IE_FRAME_RATE, ctx.fps);
             c.props.put_double(IE_UNMAPPED_FRAME_RATE, ctx.fps);
             c.props.put_doubles(IE_FRAME_RANGE, &[first, last]);

@@ -470,6 +470,8 @@ pub const CLIP_OUTPUT: &str = "Output";
 pub const CLIP_SOURCE: &str = "Source";
 pub const CLIP_SOURCE_FROM: &str = "SourceFrom";
 pub const CLIP_SOURCE_TO: &str = "SourceTo";
+/// The parameter a host drives a transition with.
+pub const TRANSITION_PARAM: &str = "Transition";
 
 // Image-effect properties.
 pub const IE_SUPPORTED_CONTEXTS: &str = "OfxImageEffectPropSupportedContexts";

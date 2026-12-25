@@ -4,7 +4,8 @@
 //! [`scan`] starts the helpers it finds and registers their effects with `filmcraft-project`, so
 //! they are listed, keyframed and saved like built-in ones. [`apply`] renders one: it sends the
 //! layer to the helper and takes the result back. An effect that fails leaves the layer as it was,
-//! and [`failures`] counts it so an export can say so.
+//! and [`failures`] counts it so an export can say so. [`transition`] does the same for a transition
+//! between two clips; one that fails is a plain cut.
 //!
 //! Plug-ins get display-encoded colour (premultiplied), which is what video plug-ins expect,
 //! rather than FilmCraft's linear light. The curve has no clamp, so values above white survive.
@@ -17,9 +18,11 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_geom::Vec2;
 use filmcraft_helper_host::client::{turn_id, with_turn_id};
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, plugins};
+use filmcraft_helper_host::plugin::{
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, TransitionParams, TransitionSpan, plugins,
+};
 use filmcraft_project::effect::{PLUGIN_PREFIX, PluginEffect, register_plugin_effects};
-use filmcraft_project::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, ParamValue};
+use filmcraft_project::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, ParamValue, Project, Sequence, TrackItem, Transition};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -106,9 +109,19 @@ fn depth_id(id: &str) -> String {
 
 fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     let mut points = Vec::new();
-    let params = m.params.iter().flat_map(|p| param_defs(p, &mut points)).collect();
-    let category = Box::leak(Box::new(["Video Effects", leak(&m.category)]));
-    let def = EffectDef { id, name: leak(&m.name), kind: EffectKind::Video, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
+    // the host sets a transition's progress
+    let shown = m.params.iter().filter(|p| m.transition.as_ref().is_none_or(|t| p.id != t.progress));
+    let mut params: Vec<ParamDef> = shown.flat_map(|p| param_defs(p, &mut points)).collect();
+    let (kind, folder) = match m.transition {
+        Some(_) => (EffectKind::VideoTransition, "Video Transitions"),
+        None => (EffectKind::Video, "Video Effects"),
+    };
+    if m.transition.is_some() {
+        // like the built-in transitions, whose settings have no keyframes
+        params.iter_mut().for_each(|p| p.animatable = false);
+    }
+    let category = Box::leak(Box::new([folder, leak(&m.category)]));
+    let def = EffectDef { id, name: leak(&m.name), kind, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
     PluginEffect { def, points }
 }
 
@@ -356,17 +369,30 @@ pub(crate) fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
     if !e.effect.starts_with(PLUGIN_PREFIX) {
         return false;
     }
-    let plugin = registry().read().unwrap_or_else(PoisonError::into_inner).get(e.effect.as_str()).cloned();
-    let Some(plugin) = plugin else { return false };
-    match render(img, e, cx, plugin.as_ref()) {
-        Err(reason) => note_failure(e, reason),
-        Ok(()) => {
+    let Some(plugin) = find(e) else { return false };
+    let result = render(img, e, cx, plugin.as_ref());
+    note(e, result);
+    true
+}
+
+fn find(e: &EffectInstance) -> Option<Arc<dyn EffectPlugin>> {
+    registry().read().unwrap_or_else(PoisonError::into_inner).get(e.effect.as_str()).cloned()
+}
+
+/// Remember whether a render of `e` worked, and pass its result on.
+fn note<T>(e: &EffectInstance, result: Result<T, String>) -> Option<T> {
+    match result {
+        Err(reason) => {
+            note_failure(e, reason);
+            None
+        }
+        Ok(v) => {
             if let Some(f) = failed().lock().unwrap_or_else(PoisonError::into_inner).get_mut(&e.effect) {
                 f.now = false;
             }
+            Some(v)
         }
     }
-    true
 }
 
 fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPlugin) -> Result<(), String> {
@@ -393,6 +419,156 @@ fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPl
     plugin.render_v2(&mut frame, &params, cx.seconds, &Host { e, cx, manifest, grid, key })?;
     decode(img, grid.pad, width, &pixels);
     Ok(())
+}
+
+/// A transition and where it is being rendered.
+pub(crate) struct TransitionScene<'a> {
+    pub project: &'a Project,
+    pub seq: &'a Sequence,
+    pub tr: &'a Transition,
+    /// The outgoing and the incoming clip, where there is one.
+    pub sides: [Option<&'a TrackItem>; 2],
+    pub t: Tick,
+    pub opts: crate::RenderOptions,
+    pub sources: &'a dyn crate::SourceProvider,
+    pub tc: &'a str,
+}
+
+/// A transition as the plug-in sees it: from its own first clip to its second, on a clock that is 0
+/// where its progress is 0. Reversed, both the clock and the clips are swapped.
+struct Bridge<'a> {
+    scene: &'a TransitionScene<'a>,
+    manifest: &'a PluginManifest,
+    drive: &'a TransitionParams,
+    grid: Grid,
+    key: u64,
+}
+
+impl Bridge<'_> {
+    /// The plug-in's time at timeline `t`, in seconds.
+    fn clock(&self, t: Tick) -> f64 {
+        let tr = self.scene.tr;
+        if tr.reverse { (tr.end() - t).seconds() } else { (t - tr.start).seconds() }
+    }
+
+    /// The timeline time at the plug-in's `clock`, exactly on a frame when it is meant to be.
+    fn timeline(&self, clock: f64) -> Tick {
+        let (tr, rate) = (self.scene.tr, self.scene.seq.settings.frame_rate.sane());
+        let d = Tick::from_seconds_f64(clock);
+        let t = if tr.reverse { tr.end() - d } else { tr.start + d };
+        let near = rate.snap_nearest(t);
+        if (near - t).0.abs() < rate.frame_duration().0 / 1000 { near } else { t }
+    }
+
+    /// The plug-in's first (0) or second (1) clip.
+    fn side(&self, i: usize) -> Option<&TrackItem> {
+        self.scene.sides[if self.scene.tr.reverse { 1 - i } else { i }]
+    }
+
+    /// The frames the plug-in's clip `i` has. The renderer shows a clip through the whole transition,
+    /// also past its own cut.
+    fn range(&self, i: usize) -> (f64, f64) {
+        let tr = self.scene.tr;
+        let (first, end) = self.side(i).map_or((tr.start, tr.end()), |it| (it.start.min(tr.start), it.end().max(tr.end())));
+        if tr.reverse {
+            // counting backwards, the last frame comes first
+            let frame = self.scene.seq.settings.frame_rate.sane().frame_duration();
+            (self.clock(end - frame), self.clock(first - frame))
+        } else {
+            (self.clock(first), self.clock(end))
+        }
+    }
+
+    /// Clip `i` at the plug-in's `clock`, as it is in the frame. `None` when it can't be rendered at
+    /// another time.
+    fn picture(&self, i: usize, clock: f64) -> Option<PluginImage> {
+        let s = self.scene;
+        let (w, h) = crate::output_size(s.seq, s.opts.scale);
+        let img = match self.side(i) {
+            None => Image::new(w, h),
+            Some(it) if crate::is_adjustment(s.project, it) => return None,
+            Some(it) => {
+                let t = self.timeline(clock);
+                let layer = elsewhere(|| crate::item_layer(s.project, s.seq, it, t, s.opts, s.sources, s.tc))?;
+                layer.map_or_else(|| Image::new(w, h), |(img, op, _)| crate::with_opacity(img, op))
+            }
+        };
+        let (width, height, pixels) = encode(&img, 0);
+        Some(PluginImage { width, height, pixels, origin: [0.0; 2], scale: self.grid.scale })
+    }
+
+    /// Parameter values at the plug-in's `clock`, with the two only the host sets.
+    fn values(&self, clock: f64) -> (Vec<f64>, Vec<String>) {
+        let (mut flat, texts) = flatten(self.manifest, &self.scene.tr.effect, Tick::ZERO, self.grid);
+        let mut at = 0;
+        for p in &self.manifest.params {
+            let value = if p.id == self.drive.to {
+                Some(1.0)
+            } else if p.id == self.drive.progress {
+                Some((clock / self.scene.tr.duration.seconds()).clamp(0.0, 1.0))
+            } else {
+                None
+            };
+            if let (Some(v), Some(slot)) = (value, flat.get_mut(at)) {
+                *slot = v;
+            }
+            at += p.kind.width();
+        }
+        (flat, texts)
+    }
+}
+
+impl PluginHost for Bridge<'_> {
+    fn input_at(&self, clock: f64) -> Option<PluginImage> {
+        self.picture(0, clock)
+    }
+    fn layer_input(&self, param: &str, clock: f64) -> Option<PluginImage> {
+        if param == self.drive.to { self.picture(1, clock) } else { None }
+    }
+    fn params_at(&self, clock: f64) -> Option<(Vec<f64>, Vec<String>)> {
+        Some(self.values(clock))
+    }
+    fn frame_rate(&self) -> f64 {
+        self.scene.seq.settings.frame_rate.as_f64()
+    }
+    fn time(&self) -> f64 {
+        self.clock(self.scene.t)
+    }
+    fn instance_key(&self) -> u64 {
+        self.key
+    }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        Some(self.range(0))
+    }
+    fn transition(&self) -> Option<TransitionSpan> {
+        Some(TransitionSpan { duration: self.scene.tr.duration.seconds(), to_range: self.range(1) })
+    }
+}
+
+/// Render a plug-in transition between the pictures `a` (outgoing) and `b` (incoming) at the scene's
+/// time. `None` when its plug-in is not installed or fails: the clips then meet in a plain cut.
+pub(crate) fn transition(scene: &TransitionScene, a: &Image, b: &Image) -> Option<Image> {
+    let e = &scene.tr.effect;
+    let plugin = find(e)?;
+    let manifest = plugin.manifest();
+    let drive = manifest.transition.as_ref()?;
+    let scale = f64::from(scene.opts.scale);
+    if !(scale.is_finite() && scale > 0.0 && scene.tr.duration.0 > 0) {
+        return None;
+    }
+    let mut h = DefaultHasher::new();
+    (scene.tr.id.0, scene.tr.from.map(|c| c.0), scene.tr.to.map(|c| c.0), &e.effect).hash(&mut h);
+    let grid = Grid { pad: 0, scale, layer: [a.w as f64 / scale, a.h as f64 / scale] };
+    let bridge = Bridge { scene, manifest, drive, grid, key: h.finish() };
+    let clock = bridge.clock(scene.t);
+    let (flat, texts) = bridge.values(clock);
+    let (width, height, mut pixels) = encode(if scene.tr.reverse { b } else { a }, 0);
+    let mut frame = PluginFrame { width, height, pixels: &mut pixels, scale, origin: [0.0; 2], layer_size: grid.layer };
+    let result = plugin.render_v2(&mut frame, &PluginParams { manifest, flat: &flat, texts: &texts }, clock, &bridge);
+    note(e, result)?;
+    let mut out = Image::new(a.w, a.h);
+    decode(&mut out, 0, width, &pixels);
+    Some(out)
 }
 
 #[cfg(test)]

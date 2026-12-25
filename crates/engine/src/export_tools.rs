@@ -708,12 +708,13 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     Ok(id)
 }
 
-/// The plug-in effects a sequence uses, to say which of them an export left out.
+/// The plug-in effects and transitions a sequence uses, to say which of them an export left out.
 struct PluginUse {
-    /// Names of effects whose plug-in is not installed.
+    /// What an export says about those whose plug-in is not installed.
     missing: Vec<String>,
-    /// Name, id and failed renders before the export of the installed ones.
-    used: Vec<(&'static str, String, u64)>,
+    /// What it says about the installed ones when they fail, their id and their failed renders before
+    /// the export.
+    used: Vec<(String, String, u64)>,
 }
 
 /// How often plug-in effect `id` has failed to render, and the last reason.
@@ -735,10 +736,11 @@ impl PluginUse {
             filmcraft_render::plugin_fx::wait_for_scan();
         }
         let (mut missing, mut used) = (Vec::new(), Vec::new());
-        for (id, e) in effects {
+        for (id, (e, transition)) in effects {
+            let left_out = |name: &str| if transition { format!("the transition {name} was a plain cut") } else { format!("the effect {name} was left out") };
             match (filmcraft_project::effect::missing_plugin(e), e.def()) {
-                (Some(name), _) => missing.push(name.to_owned()),
-                (None, Some(def)) => used.push((def.name, id.to_owned(), plugin_failures(id).0)),
+                (Some(name), _) => missing.push(format!("{}: its plug-in is not installed", left_out(name))),
+                (None, Some(def)) => used.push((left_out(def.name), id.to_owned(), plugin_failures(id).0)),
                 (None, None) => {}
             }
         }
@@ -746,29 +748,34 @@ impl PluginUse {
     }
 
     fn warnings(&self) -> Vec<String> {
-        let missing = self.missing.iter().map(|name| format!("the effect {name} was left out: its plug-in is not installed"));
-        let failed = self.used.iter().filter_map(|(name, id, before)| {
+        let failed = self.used.iter().filter_map(|(left_out, id, before)| {
             let (count, reason) = plugin_failures(id);
-            (count > *before).then(|| format!("the effect {name} was left out of some frames: {reason}"))
+            (count > *before).then(|| format!("{left_out} in some frames: {reason}"))
         });
-        missing.chain(failed).collect()
+        self.missing.iter().cloned().chain(failed).collect()
     }
 }
 
-/// Adds the enabled plug-in effects of `seq` and the sequences nested in it, by effect id.
+/// Adds the enabled plug-in effects of `seq` and the sequences nested in it, by effect id, with
+/// whether each is a transition.
 fn plugin_effects_in<'a>(
     project: &'a Project,
     seq: ItemId,
     seen: &mut std::collections::HashSet<ItemId>,
-    out: &mut std::collections::BTreeMap<&'a str, &'a filmcraft_project::EffectInstance>,
+    out: &mut std::collections::BTreeMap<&'a str, (&'a filmcraft_project::EffectInstance, bool)>,
 ) {
     if !seen.insert(seq) {
         return;
     }
     let Some(q) = project.sequence(seq) else { return };
+    for x in q.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.transitions) {
+        if x.effect.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX) {
+            out.insert(&x.effect.effect, (&x.effect, true));
+        }
+    }
     for it in q.video_tracks.iter().flat_map(|t| &t.items).filter(|it| it.enabled) {
         for e in it.effects.iter().filter(|e| e.enabled && e.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX)) {
-            out.insert(&e.effect, e);
+            out.insert(&e.effect, (e, false));
         }
         plugin_effects_in(project, it.item, seen, out);
     }

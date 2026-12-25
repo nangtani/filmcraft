@@ -4,14 +4,15 @@
 //! `OfxGetNumberOfPlugins` and `OfxGetPlugin` (and optionally `OfxSetHost`). For each plug-in the
 //! loader runs `Load`, `Describe` and `DescribeInContext` for the preferred context
 //! (Filter, General, Transition, Generator), maps the parameters to a manifest and registers an
-//! [`OfxEffect`]. Libraries stay loaded for the life of the process.
+//! [`OfxEffect`]. A plug-in that is an effect and also a transition registers a second one, whose
+//! id ends in [`TRANSITION_SUFFIX`]. Libraries stay loaded for the life of the process.
 
 use std::collections::HashMap;
 use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use filmcraft_helper_host::plugin::{PLUGIN_API_VERSION, PluginManifest, register_plugin};
+use filmcraft_helper_host::plugin::{PLUGIN_API_VERSION, PluginManifest, TransitionParams, register_plugin};
 
 use crate::clips::{Comps, Depth};
 use crate::effect::OfxEffect;
@@ -35,6 +36,9 @@ const PLATFORM_DIR: &str = "Linux-x86-64";
 const PLATFORM_DIR: &str = "Linux-aarch64";
 
 const MAX_DEPTH: usize = 8;
+
+/// What the id of a plug-in's transition ends in when the plug-in is an ordinary effect too.
+const TRANSITION_SUFFIX: &str = ".transition";
 
 fn load_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
@@ -248,8 +252,14 @@ fn load_binary(bin: &Path, bundle: &str, report: &mut LoadReport) {
             continue;
         }
         match describe_plugin(*p, bin, bundle, lock.clone()) {
-            Ok(Some(e)) => here.push(e),
-            Ok(None) => {}
+            Ok(effects) => {
+                for e in effects {
+                    match e {
+                        Ok(e) => here.push(e),
+                        Err(e) => report.errors.push(format!("{label}: {e}")),
+                    }
+                }
+            }
             Err(e) => report.errors.push(format!("{label}: {e}")),
         }
     }
@@ -294,8 +304,9 @@ fn pick_comps(listed: &[String]) -> Comps {
     }
 }
 
-/// Load, describe and register one plug-in. `Ok(None)` = skipped (not an image effect).
-fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mutex<()>>) -> Result<Option<LoadedEffect>, String> {
+/// Load, describe and register one plug-in: one effect for each way FilmCraft uses it, none when it
+/// is not an image effect.
+fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mutex<()>>) -> Result<Vec<Result<LoadedEffect, String>>, String> {
     // SAFETY: a non-null OfxPlugin* from the binary; the struct is static data in the plug-in.
     let p = unsafe { &*ptr };
     let ofx_id = unsafe { str_arg(p.plugin_identifier) }.unwrap_or("").to_string();
@@ -303,7 +314,7 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
         return Err("a plug-in has no identifier".into());
     }
     if unsafe { str_arg(p.plugin_api) } != Some(IMAGE_EFFECT_API) {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     if p.api_version != 1 {
         return Err(format!("{ofx_id}: unsupported image-effect API version {}", p.api_version));
@@ -313,9 +324,7 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
     std::panic::catch_unwind(|| unsafe { set_host(host_ptr()) }).map_err(|_| format!("{ofx_id}: setHost panicked"))?;
     let entry = Arc::new(PluginEntry { main, ofx_id: ofx_id.clone(), lock });
 
-    let status =
-        |what: &str, s: OfxStatus| -> Result<(), String> { if s == K_STAT_OK { Ok(()) } else { Err(format!("{ofx_id}: {what} failed (OFX status {s})")) } };
-    status("Load", entry.call(ACT_LOAD, std::ptr::null(), None, None))?;
+    ok(&ofx_id, "Load", entry.call(ACT_LOAD, std::ptr::null(), None, None))?;
 
     let desc = EffectObj::new_descriptor();
     desc.props.put_ptr(IE_PLUGIN_HANDLE, ptr as usize);
@@ -323,14 +332,43 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
     if !bundle.is_empty() && bundle != bin.to_string_lossy() {
         desc.props.put_str(P_PLUGIN_FILE_PATH, bundle);
     }
-    status("Describe", entry.call(ACT_DESCRIBE, desc.handle(), None, None))?;
+    ok(&ofx_id, "Describe", entry.call(ACT_DESCRIBE, desc.handle(), None, None))?;
 
     let contexts = desc.props.strs(IE_SUPPORTED_CONTEXTS);
     let context = [CTX_FILTER, CTX_GENERAL, CTX_TRANSITION, CTX_GENERATOR]
         .into_iter()
         .find(|c| contexts.iter().any(|s| s == c))
         .ok_or_else(|| format!("{ofx_id}: no supported context (needs filter, general, transition or generator; has {contexts:?})"))?;
+    let version = format!("{}.{}", p.plugin_version_major, p.plugin_version_minor);
+    // each context gets a descriptor of its own, as described so far
+    let both = context != CTX_TRANSITION && contexts.iter().any(|c| c == CTX_TRANSITION);
+    let second = both.then(|| {
+        let mut d = EffectObj::new_descriptor();
+        d.props = desc.props.clone();
+        d
+    });
+    let id = effect_id(&ofx_id);
+    let describe = |id: String, context, desc| describe_in_context(&entry, id, context, desc, &version, bin, bundle);
+    let mut out = vec![describe(id.clone(), context, desc)];
+    out.extend(second.map(|desc| describe(format!("{id}{TRANSITION_SUFFIX}"), CTX_TRANSITION, desc)));
+    Ok(out)
+}
 
+fn ok(ofx_id: &str, what: &str, s: OfxStatus) -> Result<(), String> {
+    if s == K_STAT_OK { Ok(()) } else { Err(format!("{ofx_id}: {what} failed (OFX status {s})")) }
+}
+
+/// Describe a plug-in in one context and register that as effect `id`.
+fn describe_in_context(
+    entry: &Arc<PluginEntry>,
+    id: String,
+    context: &'static str,
+    desc: Box<EffectObj>,
+    version: &str,
+    bin: &Path,
+    bundle: &str,
+) -> Result<LoadedEffect, String> {
+    let ofx_id = entry.ofx_id.clone();
     let depths = desc.props.strs(IE_SUPPORTED_PIXEL_DEPTHS);
     let depth = if depths.is_empty() {
         Depth::Float
@@ -348,7 +386,7 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
 
     let inp = PropSet::new();
     inp.put_str(IE_CONTEXT, context);
-    status("DescribeInContext", entry.call(ACT_DESCRIBE_IN_CONTEXT, desc.handle(), Some(&inp), None))?;
+    ok(&ofx_id, "DescribeInContext", entry.call(ACT_DESCRIBE_IN_CONTEXT, desc.handle(), Some(&inp), None))?;
 
     // Clips: Output; the effect's own layer; everything else becomes a Layer parameter.
     let mut clip_infos: Vec<(String, Comps, bool)> = Vec::new();
@@ -358,6 +396,15 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
     }
     let input_name = input_clip(context, &clip_infos).unwrap_or_default();
     let layer_clips: Vec<String> = clip_infos.iter().filter(|(n, ..)| n != CLIP_OUTPUT && *n != input_name).map(|(n, ..)| n.clone()).collect();
+    let transition = context == CTX_TRANSITION;
+    if transition {
+        if input_name.is_empty() || !layer_clips.iter().any(|n| n == CLIP_SOURCE_TO) {
+            return Err(format!("{ofx_id}: a transition needs the clips {CLIP_SOURCE_FROM} and {CLIP_SOURCE_TO}"));
+        }
+        // the host drives it: a plug-in that hides it from the user still needs its value
+        let progress = desc.param(TRANSITION_PARAM).ok_or_else(|| format!("{ofx_id}: a transition needs a parameter {TRANSITION_PARAM}"))?;
+        progress.props.put_int(PP_SECRET, 0);
+    }
     let page_order = desc.props.strs(IE_PARAM_PAGE_ORDER);
     let mapped = map_params(&desc.params, &page_order, &layer_clips);
 
@@ -383,21 +430,27 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
         .str(IE_GROUPING)
         .and_then(|g| g.split('/').map(str::trim).find(|s| !s.is_empty()).map(str::to_string))
         .unwrap_or_else(|| "OpenFX".to_string());
-    let id = effect_id(&ofx_id);
+    let param_id = |name: &str| mapped.params.iter().find(|p| p.id == name).map(|p| p.id.clone());
+    let transition = match (transition, param_id(CLIP_SOURCE_TO), param_id(TRANSITION_PARAM)) {
+        (false, ..) => None,
+        (true, Some(to), Some(progress)) => Some(TransitionParams { to, progress }),
+        _ => return Err(format!("{ofx_id}: its {TRANSITION_PARAM} parameter is not a number")),
+    };
     let manifest = PluginManifest {
         api: PLUGIN_API_VERSION,
         id: id.clone(),
         name: name.clone(),
         category: category.clone(),
-        version: format!("{}.{}", p.plugin_version_major, p.plugin_version_minor),
+        version: version.to_string(),
         author: String::new(),
         description: desc.props.str(P_PLUGIN_DESCRIPTION).unwrap_or_default(),
         params: mapped.params,
+        transition,
     };
     let source = bin.to_string_lossy().into_owned();
-    let effect = OfxEffect::new(manifest, entry, cfg, desc, mapped.bindings, source);
+    let effect = OfxEffect::new(manifest, entry.clone(), cfg, desc, mapped.bindings, source);
     register_plugin(Arc::new(effect)).map_err(|e| format!("{ofx_id}: {e}"))?;
-    Ok(Some(LoadedEffect { id, name, category, ofx_id, context: short_context(context).to_string(), bundle: bundle.to_string() }))
+    Ok(LoadedEffect { id, name, category, ofx_id, context: short_context(context).to_string(), bundle: bundle.to_string() })
 }
 
 /// The clip that is the effect's own layer. The general context leaves clip names to the plug-in:

@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, plugin};
+use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, TransitionSpan, plugin};
 
 type Px = [f32; 4];
 
@@ -219,6 +219,68 @@ fn border_grows_the_frame() {
     }
     assert!(close(at(pad, pad), [0.0, 1.0, 0.0, 1.0]), "{:?}", at(pad, pad));
     assert!(close(at(pad + w - 1, pad + h - 1), [0.0, 1.0, 0.0, 1.0]));
+}
+
+/// A transition from frame 0 to frame 10 at 10 fps, now at frame 5: the outgoing clip is grey `t / 4`
+/// and the incoming one green `t / 4`.
+struct Cut(Mutex<Vec<(char, f64)>>);
+
+impl Cut {
+    fn picture(&self, clip: char, t: f64) -> Option<PluginImage> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push((clip, t));
+        let v = (t / 4.0) as f32;
+        let px = if clip == 'A' { grey(t) } else { [0.0, v, 0.0, 1.0] };
+        Some(PluginImage { width: 2, height: 2, pixels: vec![px; 4], origin: [0.0; 2], scale: 1.0 })
+    }
+}
+
+impl PluginHost for Cut {
+    fn input_at(&self, t: f64) -> Option<PluginImage> {
+        self.picture('A', t)
+    }
+    fn layer_input(&self, param: &str, t: f64) -> Option<PluginImage> {
+        assert_eq!(param, "SourceTo");
+        self.picture('B', t)
+    }
+    fn params_at(&self, t: f64) -> Option<(Vec<f64>, Vec<String>)> {
+        Some((vec![1.0, t.clamp(0.0, 1.0)], vec![]))
+    }
+    fn frame_rate(&self) -> f64 {
+        10.0
+    }
+    fn time(&self) -> f64 {
+        0.5
+    }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        Some((-3.0, 1.0))
+    }
+    fn transition(&self) -> Option<TransitionSpan> {
+        Some(TransitionSpan { duration: 1.0, to_range: (0.0, 4.0) })
+    }
+}
+
+#[test]
+fn a_plugin_that_is_also_a_transition_gets_both_clips_at_other_times() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    assert!(effect("org.filmcraft.test.bridge").manifest().transition.is_none());
+    let p = effect("org.filmcraft.test.bridge.transition");
+    let m = p.manifest();
+    let ids: Vec<&str> = m.params.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, ["SourceTo", "Transition"]);
+    assert_eq!(m.transition.as_ref().map(|t| (t.to.as_str(), t.progress.as_str())), Some(("SourceTo", "Transition")));
+
+    let host = Cut(Mutex::new(vec![]));
+    let (flat, texts) = host.params_at(0.5).unwrap();
+    let mut px = vec![grey(0.5); 4];
+    let mut frame = PluginFrame { width: 2, height: 2, pixels: &mut px, scale: 1.0, origin: [0.0; 2], layer_size: [2.0; 2] };
+    p.render_v2(&mut frame, &PluginParams { manifest: m, flat: &flat, texts: &texts }, 0.5, &host).expect("render");
+    // half of black (frame 0) and half of the incoming clip at frame 10
+    assert!(px.iter().all(|g| close(*g, [0.0, 0.125, 0.0, 1.0])), "{px:?}");
+    let asked = host.0.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    assert!(asked.iter().any(|(c, t)| *c == 'A' && t.abs() < 1e-6) && asked.iter().any(|(c, t)| *c == 'B' && (t - 1.0).abs() < 1e-6), "{asked:?}");
 }
 
 /// The pids of this process's running `filmcraft-helper-ofx` children.

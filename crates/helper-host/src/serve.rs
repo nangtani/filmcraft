@@ -13,7 +13,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParams};
+use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParams, TransitionSpan};
 
 use crate::frames::Exchange;
 use crate::protocol::{ImageRef, MAX_LINE, PROTOCOL_VERSION, RemoteEffect, RenderRequest, Reply, Request, reply_line};
@@ -240,5 +240,8 @@ impl PluginHost for Callbacks<'_, '_> {
     }
     fn frame_range(&self) -> Option<(f64, f64)> {
         self.req.frame_range
+    }
+    fn transition(&self) -> Option<TransitionSpan> {
+        self.req.transition
     }
 }

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::plugin::PluginManifest;
+use crate::plugin::{PluginManifest, TransitionSpan};
 use serde::{Deserialize, Serialize};
 
 /// The protocol version this build speaks. A helper that answers `hello` with another version
@@ -87,6 +87,9 @@ pub struct RenderRequest {
     /// The layer's source range in layer-time seconds, when it has one.
     #[serde(default)]
     pub frame_range: Option<(f64, f64)>,
+    /// For a transition ([`PluginManifest::transition`]), where it lies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TransitionSpan>,
 }
 
 /// FilmCraft → helper.

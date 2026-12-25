@@ -170,7 +170,7 @@ fn tile_actions(app: &mut FilmcraftApp, ui: &mut egui::Ui, x: &Transition, key: 
 }
 
 fn name_of(x: &Transition) -> String {
-    x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name).to_string()
+    filmcraft_project::effect::effect_label(&x.effect).to_string()
 }
 
 /// The popup a right-click on a transition in the Timeline opens at `anchor`: its settings. Whether it stays open.
@@ -381,7 +381,7 @@ fn timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, id: Transitio
     };
     let kind =
         if x.effect.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::AudioTransition) { TransitionKind::Audio } else { TransitionKind::Video };
-    let name = x.effect.def().map_or(x.effect.effect.as_str(), |d| d.name);
+    let name = filmcraft_project::effect::effect_label(&x.effect);
     let (left, right) = (x.from, x.to);
     let roll = match (left, right) {
         (Some(a), Some(b)) => {

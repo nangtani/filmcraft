@@ -179,6 +179,9 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
                     xc.from = None;
                     xc.to = None;
                     h.json(&("transition", ti, &xc));
+                    if filmcraft_project::effect::missing_plugin(&x.effect).is_some() {
+                        h.json(&"plugin-missing");
+                    }
                     for side in [a, b] {
                         match side {
                             Some(it) => {

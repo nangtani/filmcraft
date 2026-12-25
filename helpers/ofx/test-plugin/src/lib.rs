@@ -1,4 +1,4 @@
-//! A tiny OpenFX plug-in bundle used to test FilmCraft's OFX host. It exports five effects:
+//! A tiny OpenFX plug-in bundle used to test FilmCraft's OFX host. It exports six effects:
 //!
 //! * `org.filmcraft.test.Invert`: filter, inverts the colours (double param `amount`);
 //! * `org.filmcraft.test.Echo`: filter, averages Source at `t` and `t - 1` (temporal access);
@@ -6,6 +6,9 @@
 //!   pixels and paints the new area opaque red;
 //! * `org.filmcraft.test.Mix`: general context, clips Source / Matte / Output, the Matte clip's
 //!   alpha multiplies the Source;
+//! * `org.filmcraft.test.Bridge`: general context (passes Source through) and transition context:
+//!   dissolves between the frame where the host's `Transition` is 0 and the one where it is 1, both
+//!   held still;
 //! * `org.filmcraft.test.AllParams`: declares every parameter type, passes the image through.
 //!
 //! Float RGBA only. Rows are addressed through `OfxImagePropRowBytes` (which may be negative).
@@ -25,8 +28,9 @@ const ECHO: usize = 1;
 const BORDER: usize = 2;
 const MIX: usize = 3;
 const ALL_PARAMS: usize = 4;
+const BRIDGE: usize = 5;
 
-const LABELS: [&CStr; 5] = [c"FC Test Invert", c"FC Test Echo", c"FC Test Border", c"FC Test Mix", c"FC Test All Params"];
+const LABELS: [&CStr; 6] = [c"FC Test Invert", c"FC Test Echo", c"FC Test Border", c"FC Test Mix", c"FC Test All Params", c"FC Test Bridge"];
 
 static HOST: AtomicPtr<OfxHost> = AtomicPtr::new(null_mut());
 static SUITES: OnceLock<Suites> = OnceLock::new();
@@ -59,12 +63,13 @@ macro_rules! plug {
     };
 }
 
-static PLUGINS: [Plug; 5] = [
+static PLUGINS: [Plug; 6] = [
     plug!(c"org.filmcraft.test.Invert", INVERT),
     plug!(c"org.filmcraft.test.Echo", ECHO),
     plug!(c"org.filmcraft.test.Border", BORDER),
     plug!(c"org.filmcraft.test.Mix", MIX),
     plug!(c"org.filmcraft.test.AllParams", ALL_PARAMS),
+    plug!(c"org.filmcraft.test.Bridge", BRIDGE),
 ];
 
 #[unsafe(no_mangle)]
@@ -95,7 +100,7 @@ unsafe fn dispatch(k: usize, action: &[u8], effect: Effect, in_args: Props, out_
                 None => ERR_UNSUPPORTED,
             },
             b"OfxActionDescribe" => describe(k, effect),
-            b"OfxImageEffectActionDescribeInContext" => describe_in_context(k, effect),
+            b"OfxImageEffectActionDescribeInContext" => describe_in_context(k, effect, in_args),
             b"OfxImageEffectActionGetRegionOfDefinition" if k == BORDER => border_rod(effect, in_args, out_args),
             b"OfxImageEffectActionRender" => render(k, effect, in_args),
             _ => REPLY_DEFAULT,
@@ -110,11 +115,19 @@ unsafe fn describe(k: usize, effect: Effect) -> Status {
         (s.fx.get_property_set)(effect, &mut p);
         s.set_str(p, c"OfxPropLabel", 0, LABELS[k]);
         s.set_str(p, c"OfxImageEffectPluginPropGrouping", 0, c"FC Test");
-        s.set_str(p, c"OfxImageEffectPropSupportedContexts", 0, if k == MIX { c"OfxImageEffectContextGeneral" } else { c"OfxImageEffectContextFilter" });
+        s.set_str(
+            p,
+            c"OfxImageEffectPropSupportedContexts",
+            0,
+            if matches!(k, MIX | BRIDGE) { c"OfxImageEffectContextGeneral" } else { c"OfxImageEffectContextFilter" },
+        );
+        if k == BRIDGE {
+            s.set_str(p, c"OfxImageEffectPropSupportedContexts", 1, c"OfxImageEffectContextTransition");
+        }
         s.set_str(p, c"OfxImageEffectPropSupportedPixelDepths", 0, c"OfxBitDepthFloat");
         s.set_str(p, c"OfxImageEffectPluginRenderThreadSafety", 0, c"OfxImageEffectRenderFullySafe");
         s.set_int(p, c"OfxImageEffectPropSupportsTiles", 0, 0);
-        s.set_int(p, c"OfxImageEffectPropTemporalClipAccess", 0, (k == ECHO) as c_int);
+        s.set_int(p, c"OfxImageEffectPropTemporalClipAccess", 0, matches!(k, ECHO | BRIDGE) as c_int);
     }
     OK
 }
@@ -141,10 +154,20 @@ unsafe fn define_param(set: ParamSet, kind: &CStr, name: &CStr, label: &CStr) ->
     }
 }
 
-unsafe fn describe_in_context(k: usize, effect: Effect) -> Status {
+unsafe fn describe_in_context(k: usize, effect: Effect, in_args: Props) -> Status {
     let s = suites();
     unsafe {
         define_clip(effect, c"Output", false, false);
+        if s.get_string(in_args, c"OfxImageEffectPropContext").as_deref() == Some("OfxImageEffectContextTransition") {
+            define_clip(effect, c"SourceFrom", false, true);
+            define_clip(effect, c"SourceTo", false, true);
+            let mut set = null_mut();
+            (s.fx.get_param_set)(effect, &mut set);
+            let p = define_param(set, c"OfxParamTypeDouble", c"Transition", c"Transition");
+            // Many plug-ins hide it: the user has nothing to set there.
+            s.set_int(p, c"OfxParamPropSecret", 0, 1);
+            return OK;
+        }
         define_clip(effect, c"Source", false, k == ECHO);
         if k == MIX {
             define_clip(effect, c"Matte", true, false);
@@ -333,6 +356,28 @@ unsafe fn border_rod(effect: Effect, in_args: Props, out_args: Props) -> Status 
     OK
 }
 
+/// The transition: finds the two frames from the slope of the host's progress, like Glidecut.
+unsafe fn bridge(effect: Effect, time: f64, win: [i32; 4], out: &Img) -> Status {
+    unsafe {
+        let v = double_param(effect, c"Transition", time);
+        let slope = double_param(effect, c"Transition", time + 1.0) - v;
+        if !(v > 0.0 && v < 1.0 && slope > 0.0) {
+            return FAILED;
+        }
+        let from = Img::fetch(clip(effect, c"SourceFrom"), (time - v / slope).round());
+        let to = Img::fetch(clip(effect, c"SourceTo"), (time + (1.0 - v) / slope).round());
+        let (Some(from), Some(to)) = (from, to) else { return FAILED };
+        let k = v as f32;
+        for y in win[1].max(out.bounds[1])..win[3].min(out.bounds[3]) {
+            for x in win[0].max(out.bounds[0])..win[2].min(out.bounds[2]) {
+                let (a, b) = (from.get(x, y), to.get(x, y));
+                out.set(x, y, std::array::from_fn(|i| a[i] + k * (b[i] - a[i])));
+            }
+        }
+    }
+    OK
+}
+
 unsafe fn render(k: usize, effect: Effect, in_args: Props) -> Status {
     let s = suites();
     unsafe {
@@ -343,6 +388,9 @@ unsafe fn render(k: usize, effect: Effect, in_args: Props) -> Status {
         }
         let scale = [0, 1].map(|i| s.get_dbl(in_args, c"OfxImageEffectPropRenderScale", i).unwrap_or(1.0));
         let Some(out) = Img::fetch(clip(effect, c"Output"), time) else { return FAILED };
+        if k == BRIDGE && !clip(effect, c"SourceFrom").is_null() {
+            return bridge(effect, time, win, &out);
+        }
         let src_clip = clip(effect, c"Source");
         let src = Img::fetch(src_clip, time);
 

@@ -49,6 +49,22 @@ fn place(p: &mut Project, seq: ItemId, track: usize, item: ItemId, start_f: i64,
     id
 }
 
+/// Two clips of a red matte that meet at frame 24, the first fading in and the second fading a little: the
+/// red (and alpha) of every frame says which one it is.
+pub(crate) fn two_ramps() -> (Project, ItemId, SourceMap) {
+    let (mut p, red, _, seq, map) = setup();
+    let r = FrameRate::FPS_24;
+    for (start, from, to) in [(0, 0.0, 100.0), (24, 100.0, 80.0)] {
+        let id = place(&mut p, seq, 0, red, start, 24);
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        let (a, b) = (it.effect_time_at(r.tick_of(start)), it.effect_time_at(r.tick_of(start + 24)));
+        let opacity = it.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap();
+        opacity.put_keyframe(a, ParamValue::Float(from));
+        opacity.put_keyframe(b, ParamValue::Float(to));
+    }
+    (p, seq, map)
+}
+
 #[test]
 fn composites_tracks_and_opacity() {
     let (mut p, red, ocean, seq, map) = setup();

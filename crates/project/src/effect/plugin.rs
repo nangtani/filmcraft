@@ -81,6 +81,11 @@ pub(super) fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
     PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == effect)?.points.get(param).copied()
 }
 
+/// What to call `e` in the interface: its definition's name, the name a missing plug-in had, or its id.
+pub fn effect_label(e: &EffectInstance) -> &str {
+    e.def().map(|d| d.name).or_else(|| missing_plugin(e)).unwrap_or(&e.effect)
+}
+
 /// The name of the plug-in effect `e` when that plug-in is not installed (or not loaded yet).
 pub fn missing_plugin(e: &EffectInstance) -> Option<&str> {
     let id = e.effect.strip_prefix(PLUGIN_PREFIX)?;

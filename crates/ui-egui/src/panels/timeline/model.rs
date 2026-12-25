@@ -328,7 +328,7 @@ impl<'a> SequenceModel<'a> {
         TransitionInfo::new(trn.id.0, span, cut)
             .selected(self.app.session.state.transition_selection.contains(&trn.id))
             // The effect's display name, as the Effects panel lists it; an unknown effect shows its id.
-            .name(trn.effect.def().map_or_else(|| trn.effect.effect.clone(), |def| crate::i18n::t(def.name).to_owned()))
+            .name(crate::i18n::t(filmcraft_project::effect::effect_label(&trn.effect)).to_owned())
             .kind(kind)
             .reach(reach)
             .roll(roll)

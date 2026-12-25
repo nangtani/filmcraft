@@ -142,6 +142,28 @@ pub struct PluginParam {
     pub kind: PluginParamKind,
 }
 
+/// The parameters through which the app drives a transition; the user doesn't set them.
+///
+/// The frame a transition renders into holds the outgoing picture, and
+/// [`PluginHost::input_at`] is the outgoing clip at another time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TransitionParams {
+    /// The Layer parameter that is the incoming clip.
+    pub to: String,
+    /// The slider that runs from 0 (all outgoing) to 1 (all incoming).
+    pub progress: String,
+}
+
+/// The time one render of a transition lies in, in **layer time** seconds: 0 is where its progress
+/// is 0. [`PluginHost::frame_range`] is the outgoing clip's range.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TransitionSpan {
+    /// When the progress reaches 1.
+    pub duration: f64,
+    /// The incoming clip's range as (first, end), like [`PluginHost::frame_range`].
+    pub to_range: (f64, f64),
+}
+
 /// What a plug-in declares about itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -160,6 +182,9 @@ pub struct PluginManifest {
     pub description: String,
     #[serde(default)]
     pub params: Vec<PluginParam>,
+    /// Set when the effect is a transition between two clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TransitionParams>,
 }
 
 impl PluginManifest {
@@ -207,6 +232,12 @@ impl PluginManifest {
                 if [*default, *min, *max, lo, hi].iter().any(|v| !v.is_finite()) || min > max || lo > hi || default < min || default > max {
                     return Err(format!("plug-in `{}`: slider `{}` needs min ≤ default ≤ max (and sliderMin ≤ sliderMax)", self.id, p.id));
                 }
+            }
+        }
+        if let Some(t) = &self.transition {
+            let kind = |id: &str| self.params.iter().find(|p| p.id == id).map(|p| &p.kind);
+            if !matches!((kind(&t.to), kind(&t.progress)), (Some(PluginParamKind::Layer), Some(PluginParamKind::Slider { .. }))) {
+                return Err(format!("plug-in `{}`: a transition needs a layer for the incoming clip and a slider for its progress", self.id));
             }
         }
         Ok(())
@@ -321,6 +352,10 @@ pub trait PluginHost {
     /// `None` when the source has no duration or the host does not know it (retimers then
     /// assume an unbounded range).
     fn frame_range(&self) -> Option<(f64, f64)> {
+        None
+    }
+    /// Where the transition being rendered lies; `None` for any other effect.
+    fn transition(&self) -> Option<TransitionSpan> {
         None
     }
 }

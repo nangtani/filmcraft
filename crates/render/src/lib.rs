@@ -286,7 +286,14 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale);
+            let mixed = if tr.effect.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX) {
+                let drawn = plugin_transition(project, seq, tr, [a, b], t, opts, sources, &tc, [&la, &lb]);
+                // left out, the clips meet where they would without a transition
+                let cut = tr.to.and_then(|id| track.item(id)).map(|i| i.start).or_else(|| tr.from.and_then(|id| track.item(id)).map(TrackItem::end));
+                drawn.unwrap_or_else(|| if cut.is_some_and(|c| t < c) { la } else { lb })
+            } else {
+                transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale)
+            };
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
         }
@@ -346,6 +353,33 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         }
     }
     canvas
+}
+
+/// A transition a plug-in draws between the pictures of its two clips; `None` when it can't.
+#[allow(clippy::too_many_arguments)]
+fn plugin_transition(
+    project: &Project,
+    seq: &Sequence,
+    tr: &filmcraft_project::Transition,
+    sides: [Option<&TrackItem>; 2],
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    tc: &str,
+    [a, b]: [&Image; 2],
+) -> Option<Image> {
+    if t <= tr.start {
+        return Some(a.clone());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        plugin_fx::transition(&plugin_fx::TransitionScene { project, seq, tr, sides, t, opts, sources, tc }, a, b)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (project, seq, sides, opts, sources, tc, b);
+        None
+    }
 }
 
 fn is_adjustment(project: &Project, item: &TrackItem) -> bool {

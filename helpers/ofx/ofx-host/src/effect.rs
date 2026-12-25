@@ -152,6 +152,10 @@ impl OfxEffect {
     /// The padding the plug-in's region of definition needs around a layer of `layer_size`
     /// (layer pixels; 0 when unknown) for the applied effect instance `key`.
     fn compute_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], key: u64) -> i32 {
+        // a transition fills the frame and has nothing around it
+        if self.manifest.transition.is_some() {
+            return 0;
+        }
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let mut h = DefaultHasher::new();
         params.flat.iter().for_each(|v| v.to_bits().hash(&mut h));
