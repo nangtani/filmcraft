@@ -207,6 +207,23 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
     let def = x.effect.def();
     let one_sided = x.from.is_none() || x.to.is_none();
     FieldGroup::new(tl!("Transition settings")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
+        Field::new(tl!("Enabled")).sizing(Sizing::Content).show(ui, |ui, _| {
+            let mut enabled = x.effect.enabled;
+            let shown = Checkbox::new(Bind::bound(&mut enabled)).sizing(Sizing::Content).automation_key(format!("{key}.enabled")).show(ui);
+            for event in &shown.events {
+                let enabled = event.value().copied().unwrap_or(x.effect.enabled);
+                if let Err(error) = crate::value_edit::run(
+                    app,
+                    event,
+                    "sequence.setTransition",
+                    json!({"transition": id.0, "enabled": enabled}),
+                    &format!("transition:{}", id.0),
+                ) {
+                    app.ui.status = error;
+                }
+            }
+        });
+        Divider::horizontal().show(ui);
         // Each control starts at the value column; the alignment menu and the check box are as wide as their content.
         Field::new(tl!("Duration")).show(ui, |ui, _| {
             let mut duration = x.duration;

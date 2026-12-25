@@ -768,7 +768,7 @@ fn plugin_effects_in<'a>(
         return;
     }
     let Some(q) = project.sequence(seq) else { return };
-    for x in q.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.transitions) {
+    for x in q.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.transitions).filter(|x| x.effect.enabled) {
         if x.effect.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX) {
             out.insert(&x.effect.effect, (&x.effect, true));
         }

@@ -264,7 +264,7 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             continue;
         }
         // transition covering t?
-        if let Some(tr) = track.transitions.iter().find(|tr| tr.range().contains(t)) {
+        if let Some(tr) = track.transition_at(t) {
             let a = tr.from.and_then(|id| track.item(id)).filter(|i| i.enabled);
             let b = tr.to.and_then(|id| track.item(id)).filter(|i| i.enabled);
             // An adjustment layer has no picture of its own: in a transition it is the frame below

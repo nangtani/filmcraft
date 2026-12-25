@@ -115,7 +115,7 @@ fn layers_at<'a>(seq: &'a Sequence, t: Tick) -> Vec<Layer<'a>> {
         if !tr.enabled {
             continue;
         }
-        if let Some(x) = tr.transitions.iter().find(|x| x.range().contains(t)) {
+        if let Some(x) = tr.transition_at(t) {
             let a = x.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             let b = x.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
             if a.is_some() || b.is_some() {
@@ -140,7 +140,7 @@ pub fn video_segments(project: &Project, seq_id: ItemId) -> Vec<Segment> {
             cuts.push(frame_ceil(rate, it.start));
             cuts.push(frame_ceil(rate, it.end()));
         }
-        for x in &tr.transitions {
+        for x in tr.transitions.iter().filter(|x| x.effect.enabled) {
             cuts.push(frame_ceil(rate, x.start));
             cuts.push(frame_ceil(rate, x.end()));
         }
@@ -243,7 +243,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
             cuts.push(ceil(it.start));
             cuts.push(ceil(it.end()));
         }
-        for x in &tr.transitions {
+        for x in tr.transitions.iter().filter(|x| x.effect.enabled) {
             cuts.push(ceil(x.start));
             cuts.push(ceil(x.end()));
         }
@@ -272,7 +272,7 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
             if tr.muted || (any_solo && !tr.solo) {
                 continue;
             }
-            if let Some(x) = tr.transitions.iter().find(|x| x.range().contains(t)) {
+            if let Some(x) = tr.transition_at(t) {
                 let mut xc = x.clone();
                 xc.id = Default::default();
                 xc.start -= t;

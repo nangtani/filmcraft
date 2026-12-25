@@ -578,6 +578,25 @@ impl Default for ExportOptions {
     }
 }
 
+/// `project` as other editors should read it: a switched-off transition is left out, since these formats can't say that
+/// one is off and it would come back on.
+pub(crate) fn without_switched_off_transitions<'a>(project: &'a Project, report: &mut Report) -> std::borrow::Cow<'a, Project> {
+    let off = |t: &filmcraft_project::Transition| !t.effect.enabled;
+    let sequences: Vec<ItemId> =
+        project.sequences().filter(|i| project.sequence(i.id).is_some_and(|q| q.all_tracks().any(|t| t.transitions.iter().any(off)))).map(|i| i.id).collect();
+    if sequences.is_empty() {
+        return std::borrow::Cow::Borrowed(project);
+    }
+    let mut out = project.clone();
+    for id in sequences {
+        if let Some(q) = out.sequence_mut(id) {
+            q.video_tracks.iter_mut().chain(&mut q.audio_tracks).for_each(|t| t.transitions.retain(|x| !off(x)));
+        }
+    }
+    report.info("transitions that are switched off were left out: their clips meet in a cut");
+    std::borrow::Cow::Owned(out)
+}
+
 /// Export `sequence` of `project` (and the media/nested sequences it uses).
 pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &ExportOptions) -> Result<(Vec<u8>, Report)> {
     if project.sequence(sequence).is_none() {
@@ -590,6 +609,7 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
         return omf::export(project, sequence, &omf::OmfOptions { name: opts.name.clone(), ..Default::default() });
     }
     let mut report = Report::default();
+    let project = &*without_switched_off_transitions(project, &mut report);
     let text = match format {
         Format::Edl => edl::export(project, sequence, opts, &mut report)?,
         Format::Fcp7Xml => timeline_model::export_fcp7(project, sequence, opts, &mut report)?,
@@ -604,8 +624,9 @@ pub fn export(project: &Project, sequence: ItemId, format: Format, opts: &Export
 /// Premiere's "Export ▸ EDL" with one list per video track: returns `(suggested suffix, document)`
 /// for every non-empty video track (`"V1"`, `"V2"`, …). Audio tracks go in the V1 list.
 pub fn export_edl_per_track(project: &Project, sequence: ItemId, opts: &ExportOptions) -> Result<(Vec<(String, Vec<u8>)>, Report)> {
-    let seq = project.sequence(sequence).ok_or(Error::NoSequence(sequence))?;
     let mut report = Report::default();
+    let project = &*without_switched_off_transitions(project, &mut report);
+    let seq = project.sequence(sequence).ok_or(Error::NoSequence(sequence))?;
     let mut out = Vec::new();
     for (i, t) in seq.video_tracks.iter().enumerate() {
         if t.items.is_empty() {

@@ -398,6 +398,10 @@ impl Track {
         let idx = self.items.partition_point(|i| i.start <= t);
         idx.checked_sub(1).map(|i| &self.items[i]).filter(|i| t < i.end())
     }
+    /// The transition in effect at `t`. One that is switched off is passed over, so its clips meet in a plain cut.
+    pub fn transition_at(&self, t: Tick) -> Option<&Transition> {
+        self.transitions.iter().find(|x| x.effect.enabled && x.range().contains(t))
+    }
     /// A one-sided audio fade can span several pieces after a multicamera switch.
     /// Follow contiguous pieces of the same source so a shortened fade can grow again.
     pub fn multicam_fade_span(&self, fade: &Transition) -> Option<TimeRange> {

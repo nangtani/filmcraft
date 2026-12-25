@@ -72,3 +72,38 @@ fn a_missing_plugin_survives_saving_and_is_reported_by_an_export() {
         "{out}"
     );
 }
+
+#[test]
+fn a_switched_off_transition_plays_as_a_cut_and_stays_off_when_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let x = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|x| x.from.is_some() && x.to.is_some()).unwrap().clone();
+    let picture = |s: &Session, t| {
+        let opts = filmcraft_render::RenderOptions { scale: 0.1, ..Default::default() };
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        filmcraft_render::render_sequence_rgba8(&s.project, seq, t, opts, &provider).2
+    };
+    let quarter = x.start + x.duration.mul_ratio(1, 4);
+    let on = picture(&s, quarter);
+    let mut cut = Session { project: s.project.clone(), ..Default::default() };
+    std::sync::Arc::make_mut(&mut cut.project).sequence_mut(seq).unwrap().video_tracks[0].transitions.retain(|t| t.id != x.id);
+    let plain = picture(&cut, quarter);
+    assert_ne!(on, plain, "the transition shows here");
+
+    s.execute("sequence.setTransition", json!({"transition": x.id.0, "enabled": false})).unwrap();
+    assert_eq!(picture(&s, quarter), plain);
+    let path = dir.path().join("off.fcproj");
+    let path = s.execute("file.saveAs", json!({"path": path})).unwrap()["path"].as_str().map_or(path.clone(), Into::into);
+    let mut again = Session::default();
+    again.execute("file.open", json!({"path": path})).unwrap();
+    let kept = again.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id == x.id).unwrap().clone();
+    assert!(!kept.effect.enabled);
+    assert_eq!((kept.start, kept.duration, &kept.effect.params), (x.start, x.duration, &x.effect.params), "it keeps its place and settings");
+
+    s.execute("sequence.setTransition", json!({"transition": x.id.0, "enabled": true})).unwrap();
+    assert_eq!(picture(&s, quarter), on);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(picture(&s, quarter), plain, "switching is undoable");
+}

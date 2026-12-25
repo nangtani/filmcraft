@@ -886,3 +886,20 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     assert_eq!(params["roundness"], json!({"Float":17.0}));
     assert_eq!(params["angle"], json!({"Float":47.0}));
 }
+
+/// Enabled in the transition's settings switches it off and on again without taking it off the timeline.
+#[test]
+fn a_transition_is_switched_off_in_its_settings() {
+    let mut d = Driver::demo();
+    let id = d.crossing().id;
+    let block = format!("timeline.transition.{id}");
+    d.click(&block);
+    let before = d.transition(id).unwrap();
+    assert_eq!(before["enabled"], true);
+    d.click("effectControls.transition.enabled");
+    let off = d.transition(id).unwrap();
+    assert_eq!(off["enabled"], false);
+    assert!(d.find(&block).is_some(), "it stays on the timeline");
+    d.click("effectControls.transition.enabled");
+    assert_eq!(d.transition(id).unwrap(), before);
+}

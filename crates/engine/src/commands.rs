@@ -3099,7 +3099,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"enabled":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -5775,7 +5775,8 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its
-/// settings, Reverse, and where it sits. `effect` replaces the effect with fresh defaults on
+/// settings, Reverse, whether it is switched on (`enabled`: off, it plays as a plain cut and keeps
+/// its place and settings), and where it sits. `effect` replaces the effect with fresh defaults on
 /// the existing span. `duration` / `frames` resize it the way its alignment
 /// says (Center at Cut and Custom Start: both ends; Start at Cut: the end; End at Cut: the
 /// beginning), `align` re-aligns it on its cut, `start` moves it (dragging it over the cut; with
@@ -5840,13 +5841,18 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
         && let Some(def) = cur.effect.def()
     {
+        let enabled = cur.effect.enabled;
         cur.effect = fresh_transition(def, q);
+        cur.effect.enabled = enabled;
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;
     }
     if let Some(r) = p.get("reverse").and_then(Value::as_bool) {
         cur.reverse = r;
+    }
+    if let Some(on) = p.get("enabled").and_then(Value::as_bool) {
+        cur.effect.enabled = on;
     }
     let name = cur.effect.def().map_or("Transition", |d| d.name).to_string();
     if bool_p(p, "begin").unwrap_or(false) {
@@ -5874,7 +5880,9 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
             q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).and_then(|x| edit::transitions::bounds(tr, x).map(|b| (x.clone(), b.1))))
         })
         .map(|(x, cut)| edit::transitions::alignment(&x, cut, frame).id());
-    Ok(json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "start": st.0, "duration": d.0, "align": al}))
+    Ok(
+        json!({"transition": id, "effect": cur.effect.effect, "reverse": cur.reverse, "enabled": cur.effect.enabled, "start": st.0, "duration": d.0, "align": al}),
+    )
 }
 
 /// A transition with its default settings. A plug-in's points are placed in the frame of `q`; the
@@ -5915,7 +5923,7 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     }
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let rate = s.sequence_rate();
-    // Settings ▸ Timeline ▸ Video / Audio Transition Default Duration
+    // the length the plug-in asks for, else Settings ▸ Timeline ▸ Video / Audio Transition Default Duration
     let dur = match p.get("frames").and_then(Value::as_i64) {
         Some(frames) => rate.tick_of(frames),
         None if kind == TrackKind::Video => match filmcraft_project::effect::preferred_transition_frames(def.id) {
@@ -6070,7 +6078,7 @@ pub fn inspect_sequence(s: &Session, id: ItemId, q: &filmcraft_project::Sequence
                 "enabled": i.enabled, "link": i.link, "label": i.label.name(), "customLabelColor": i.custom_label_color,
                 "effects": i.effects.iter().map(|e| json!({"effect": e.effect, "enabled": e.enabled, "masks": e.masks.len(), "params": e.params.iter().map(|(k, p)| (k.clone(), json!({"value": format!("{:?}", p.value), "keyframes": p.keyframes.len()}))).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
-            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
+            "transitions": t.transitions.iter().filter(|x| in_window(window, x.start, x.duration)).map(|x| json!({"id": x.id.0, "effect": x.effect.effect, "start": x.start.0, "duration": x.duration.0, "from": x.from.map(|c| c.0), "to": x.to.map(|c| c.0), "reverse": x.reverse, "enabled": x.effect.enabled, "align": filmcraft_edit::transitions::bounds(t, x).map(|b| filmcraft_edit::transitions::alignment(x, b.1, rate.frame_duration()).id()), "params": x.effect.params.iter().map(|(k, v)| (k.clone(), serde_json::to_value(&v.value).unwrap_or_default())).collect::<serde_json::Map<_, _>>()})).collect::<Vec<_>>(),
         })
     };
     // the frames export renders, a partial last frame included

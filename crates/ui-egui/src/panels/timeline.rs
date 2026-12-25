@@ -299,6 +299,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 scope.values.set(craft::ui::style::ScrollFades::Slight);
             },
             |ui| {
+                // The lane has no look for a transition that is switched off, so the app paints them where there is one.
+                let any_off = seq.all_tracks().flat_map(|t| &t.transitions).any(|x| !x.effect.enabled);
                 let timeline = Timeline::new(tl!("Timeline"), &mut model)
                     .automation_key("timeline")
                     .fit(fit)
@@ -320,6 +322,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
                     .drops::<craft::ui::runtime::drag::OsFiles>(drops::files_rule(shared));
+                let timeline =
+                    if any_off { timeline.transition_content(move |cx, place, info| clips::paint_transition(seq, cx, place, info)) } else { timeline };
                 match tip {
                     Some(tip) => timeline.drag_tip(tip),
                     None => timeline,

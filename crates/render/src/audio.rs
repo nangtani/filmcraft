@@ -114,7 +114,7 @@ pub(crate) fn track_input_at(
     // Each transition replaces its span in track order. Keep the underlying clip mix
     // available so an overlapping fade always starts from the audio of the active piece.
     let mut transitioned = None;
-    for tr in &track.transitions {
+    for tr in track.transitions.iter().filter(|tr| tr.effect.enabled) {
         if !tr.range().overlaps(&range) {
             continue;
         }

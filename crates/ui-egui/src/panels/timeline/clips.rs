@@ -8,9 +8,9 @@ use std::sync::Arc;
 use craft::host::queue::Priority;
 use craft::theme::TypeRole;
 use craft::timeline::ClipInfo;
-use craft::timeline::ui::{ClipFace, eased_thumbnail_tiles};
-use craft::ui::primitives::{ContentPainterCx, HAlign, TextRun};
-use egui::{Color32, Rect, Shape, Stroke, pos2, vec2};
+use craft::timeline::ui::{ClipFace, TransitionInfo, TransitionKind, TransitionPlace, eased_thumbnail_tiles};
+use craft::ui::primitives::{ContentPainterCx, HAlign, PaintShape, StrokeWidth, TextRun};
+use egui::{Color32, CornerRadius, Rect, Shape, Stroke, pos2, vec2};
 use filmcraft_engine::sequence_tools::{DuplicateFrames, duplicate_frames};
 use filmcraft_project::{ClipId, ItemId, TrackItem, TrackKind};
 use filmcraft_time::{Tick, TimeRange};
@@ -321,6 +321,52 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
     use craft::theme::{Opacity, ensure_contrast, over, text_contrast_min};
     let ink = if standard { tokens.color.status.warn.solid } else { over(tokens.color.text.on_picture.faded(Opacity::SECONDARY), fill) };
     ensure_contrast(ink, fill, text_contrast_min(contrast))
+}
+
+/// Paints a transition as the timeline's own box does, but faint and without its hatching when it is switched off.
+pub(super) fn paint_transition(seq: &filmcraft_project::Sequence, cx: &ContentPainterCx<'_>, place: &TransitionPlace, info: &TransitionInfo) {
+    let off = seq.all_tracks().flat_map(|t| &t.transitions).any(|x| x.id.0 == info.id && !x.effect.enabled);
+    let rect = place.visible;
+    let boxed = PaintShape::Rect(rect, CornerRadius::ZERO);
+    let sx = cx.style_cx();
+    let tokens = &sx.tokens;
+    let (light, accent) = (sx.color(tokens.color.text.on_picture), sx.color(tokens.color.accent.indicator));
+    let body = |cx: &ContentPainterCx<'_>| {
+        cx.with_draw(|draw| {
+            draw.fill(&boxed, draw.role(|c| c.surface.scrim));
+            if !off {
+                let (step, high) = (tokens.size.control.md * 0.25, rect.height());
+                let mut x = rect.left() - high;
+                while x < rect.right() {
+                    let (from, to) = (x.max(rect.left()), (x + high).min(rect.right()));
+                    if from < to {
+                        let line = vec![pos2(from, rect.bottom() - (from - x)), pos2(to, rect.bottom() - (to - x))];
+                        draw.stroke(&PaintShape::Path(line), StrokeWidth::Hairline, draw.role(|c| c.text.faint));
+                    }
+                    x += step;
+                }
+                if info.kind == TransitionKind::Audio {
+                    draw.stroke(&PaintShape::Path(vec![rect.left_bottom(), rect.right_top()]), StrokeWidth::Hairline, light);
+                }
+            }
+            draw.stroke(&boxed, StrokeWidth::Hairline, light);
+            let run = TextRun::new(info.name.as_str()).role(TypeRole::Caption).color(light);
+            let pad = tokens.space.pad.control;
+            let tag = Rect::from_min_size(rect.min, draw.layout(&run, f32::INFINITY).size() + vec2(2.0 * pad, 0.0));
+            if rect.contains_rect(tag) {
+                draw.fill(&PaintShape::Rect(tag, CornerRadius::ZERO), draw.role(|c| c.surface.canvas));
+                draw.text(tag.shrink2(vec2(pad, 0.0)), &run);
+            }
+        });
+    };
+    if off {
+        cx.faded(0.45, body);
+    } else {
+        body(cx);
+    }
+    if info.selected || info.copy {
+        cx.with_draw(|draw| draw.stroke(&boxed, StrokeWidth::Medium, accent));
+    }
 }
 
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
