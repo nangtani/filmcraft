@@ -4459,6 +4459,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filmcraft-helper-host"
+version = "0.21.1"
+dependencies = [
+ "bytemuck",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "filmcraft-interchange"
 version = "0.21.1"
 dependencies = [
