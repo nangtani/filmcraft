@@ -40,6 +40,11 @@ const MAX_DEPTH: usize = 8;
 /// What the id of a plug-in's transition ends in when the plug-in is an ordinary effect too.
 const TRANSITION_SUFFIX: &str = ".transition";
 
+/// Our own addition to OpenFX, which has no such property: a plug-in may set this double on its
+/// effect descriptor to the length, in frames, a new transition should have. Hosts that don't know
+/// it use their own default.
+const PREFERRED_TRANSITION_DURATION: &str = "org.filmcraft.PreferredTransitionDuration";
+
 fn load_lock() -> &'static Mutex<()> {
     static L: OnceLock<Mutex<()>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(()))
@@ -433,7 +438,10 @@ fn describe_in_context(
     let param_id = |name: &str| mapped.params.iter().find(|p| p.id == name).map(|p| p.id.clone());
     let transition = match (transition, param_id(CLIP_SOURCE_TO), param_id(TRANSITION_PARAM)) {
         (false, ..) => None,
-        (true, Some(to), Some(progress)) => Some(TransitionParams { to, progress }),
+        (true, Some(to), Some(progress)) => {
+            let frames = desc.props.double(PREFERRED_TRANSITION_DURATION).filter(|f| *f >= 1.0).map(|f| f.round() as u32);
+            Some(TransitionParams { to, progress, frames })
+        }
         _ => return Err(format!("{ofx_id}: its {TRANSITION_PARAM} parameter is not a number")),
     };
     let manifest = PluginManifest {

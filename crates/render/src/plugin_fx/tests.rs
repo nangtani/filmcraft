@@ -178,7 +178,7 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
         author: String::new(),
         description: String::new(),
         params: vec![slot("SourceTo", PluginParamKind::Layer), slider("amount", 1.0), progress],
-        transition: Some(TransitionParams { to: "SourceTo".into(), progress: "Transition".into() }),
+        transition: Some(TransitionParams { to: "SourceTo".into(), progress: "Transition".into(), frames: None }),
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeBridge(manifest))).unwrap();
     register();

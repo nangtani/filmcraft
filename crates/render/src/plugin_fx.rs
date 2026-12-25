@@ -107,6 +107,9 @@ fn depth_id(id: &str) -> String {
     format!("{id}__z")
 }
 
+/// The longest starting length a plug-in transition may ask for.
+const MAX_TRANSITION_FRAMES: u32 = 10_000;
+
 fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     let mut points = Vec::new();
     // the host sets a transition's progress
@@ -122,7 +125,9 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     }
     let category = Box::leak(Box::new([folder, leak(&m.category)]));
     let def = EffectDef { id, name: leak(&m.name), kind, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
-    PluginEffect { def, points }
+    // a length no one could mean is as good as none
+    let transition_frames = m.transition.as_ref().and_then(|t| t.frames).filter(|f| (1..=MAX_TRANSITION_FRAMES).contains(f));
+    PluginEffect { def, points, transition_frames }
 }
 
 /// The rows of a plug-in parameter. Layer inputs and hidden plug-in data have none.

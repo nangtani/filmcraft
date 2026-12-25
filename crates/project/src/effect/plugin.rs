@@ -24,11 +24,14 @@ pub const PLUGIN_NAME: &str = "plugin_name";
 pub struct PluginEffect {
     pub def: EffectDef,
     pub points: Vec<(&'static str, (f64, f64))>,
+    /// How many frames a new transition lasts when the plug-in asks for a length of its own.
+    pub transition_frames: Option<u32>,
 }
 
 struct Registered {
     def: &'static EffectDef,
     points: HashMap<&'static str, (f64, f64)>,
+    transition_frames: Option<u32>,
 }
 
 static PLUGINS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
@@ -39,9 +42,9 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 pub fn register_plugin_effects(effects: Vec<PluginEffect>) -> usize {
     let mut all = PLUGINS.write().unwrap_or_else(PoisonError::into_inner);
     let before = all.len();
-    for PluginEffect { def, points } in effects {
+    for PluginEffect { def, points, transition_frames } in effects {
         if def.id.starts_with(PLUGIN_PREFIX) && !all.iter().any(|r| r.def.id == def.id) {
-            all.push(Registered { def: Box::leak(Box::new(def)), points: points.into_iter().collect() });
+            all.push(Registered { def: Box::leak(Box::new(def)), points: points.into_iter().collect(), transition_frames });
         }
     }
     let added = all.len() - before;
@@ -55,6 +58,11 @@ pub fn register_plugin_effects(effects: Vec<PluginEffect>) -> usize {
 /// Moves when plug-in effects are registered: pictures rendered before may have left them out.
 pub fn plugin_effects_revision() -> u64 {
     REVISION.load(Ordering::Acquire)
+}
+
+/// The length in frames the plug-in transition `id` asks to start with, if it asks for one.
+pub fn preferred_transition_frames(id: &str) -> Option<u32> {
+    PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == id)?.transition_frames
 }
 
 /// The registered plug-in effects, in registration order.
@@ -118,7 +126,7 @@ mod tests {
             float32: true,
             yuv: false,
         };
-        PluginEffect { def, points: vec![("at", (0.25, 0.75))] }
+        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None }
     }
 
     #[test]

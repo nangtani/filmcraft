@@ -37,6 +37,11 @@ A plug-in that has the transition context as well as a filter or general one is 
 each place. The transition reads its two clips at any time, also under the transition itself, so one
 that bridges a jump cut (Glidecut) gets the frames either side of it.
 
+A new transition gets the length set in Settings, Timeline. A plug-in can ask for another one: OpenFX has
+no property for that, so FilmCraft reads its own, `org.filmcraft.PreferredTransitionDuration`, a double
+with the length in frames, set on the effect descriptor in the describe action. Other hosts ignore it.
+The user can still change the length afterwards.
+
 ## Limits
 
 - Filters and transitions only: no generators or retimers. A plug-in's extra layer inputs are empty.

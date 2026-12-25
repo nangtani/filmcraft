@@ -123,6 +123,7 @@ unsafe fn describe(k: usize, effect: Effect) -> Status {
         );
         if k == BRIDGE {
             s.set_str(p, c"OfxImageEffectPropSupportedContexts", 1, c"OfxImageEffectContextTransition");
+            s.set_dbl(p, c"org.filmcraft.PreferredTransitionDuration", 0, 5.0);
         }
         s.set_str(p, c"OfxImageEffectPropSupportedPixelDepths", 0, c"OfxBitDepthFloat");
         s.set_str(p, c"OfxImageEffectPluginRenderThreadSafety", 0, c"OfxImageEffectRenderFullySafe");

@@ -5918,7 +5918,10 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     // Settings ▸ Timeline ▸ Video / Audio Transition Default Duration
     let dur = match p.get("frames").and_then(Value::as_i64) {
         Some(frames) => rate.tick_of(frames),
-        None if kind == TrackKind::Video => s.prefs.timeline.video_transition_duration(rate),
+        None if kind == TrackKind::Video => match filmcraft_project::effect::preferred_transition_frames(def.id) {
+            Some(frames) => rate.tick_of(frames.into()),
+            None => s.prefs.timeline.video_transition_duration(rate),
+        },
         None => s.prefs.timeline.audio_transition_duration(rate),
     };
     let t = s.playhead();

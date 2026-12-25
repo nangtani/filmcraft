@@ -271,6 +271,7 @@ fn a_plugin_that_is_also_a_transition_gets_both_clips_at_other_times() {
     let ids: Vec<&str> = m.params.iter().map(|p| p.id.as_str()).collect();
     assert_eq!(ids, ["SourceTo", "Transition"]);
     assert_eq!(m.transition.as_ref().map(|t| (t.to.as_str(), t.progress.as_str())), Some(("SourceTo", "Transition")));
+    assert_eq!(m.transition.as_ref().and_then(|t| t.frames), Some(5), "the length the plug-in asks for");
 
     let host = Cut(Mutex::new(vec![]));
     let (flat, texts) = host.params_at(0.5).unwrap();

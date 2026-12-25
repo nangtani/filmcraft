@@ -152,6 +152,10 @@ pub struct TransitionParams {
     pub to: String,
     /// The slider that runs from 0 (all outgoing) to 1 (all incoming).
     pub progress: String,
+    /// How many frames a new one lasts when the effect asks for a length of its own; `None` leaves
+    /// it to the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frames: Option<u32>,
 }
 
 /// The time one render of a transition lies in, in **layer time** seconds: 0 is where its progress
