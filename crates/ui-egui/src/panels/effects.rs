@@ -109,6 +109,10 @@ pub(super) fn is_open(app: &FilmcraftApp, key: &str, filter: &str) -> bool {
     !filter.is_empty() || app.ui.expanded_fx.iter().any(|saved| folder_key_matches(saved, key))
 }
 
+fn is_transition(d: &filmcraft_project::EffectDef) -> bool {
+    matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition)
+}
+
 fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
     use filmcraft_render::lumetri_presets as lp;
     let mut rows = Vec::new();
@@ -159,7 +163,11 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
         if top == "Video Effects" || top == "Legacy" {
             items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
         }
-        if !filter.is_empty() && items.is_empty() {
+        let ofx = top == filmcraft_project::vtransition::OFX_FOLDER_KEY;
+        if ofx {
+            items.sort_by_key(|d| (d.name.to_ascii_lowercase(), is_transition(d)));
+        }
+        if items.is_empty() && (ofx || !filter.is_empty()) {
             continue;
         }
         let open = is_open(app, top, filter);
@@ -187,7 +195,11 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
             for d in items.iter().filter(|d| d.category.get(1).copied().unwrap_or("") == sub) {
                 let mut row = Row::leaf(RowKind::Effect(d.id.into()), d.name.into(), if sub.is_empty() { 1 } else { 2 });
                 row.legacy = d.category.first() == Some(&"Legacy");
-                row.transition = matches!(d.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition);
+                row.transition = is_transition(d);
+                // a plug-in that is also an effect is here twice
+                if ofx && row.transition && items.iter().any(|other| other.name == d.name && !is_transition(other)) {
+                    row.label = format!("{} ({})", d.name, tl!("Transition"));
+                }
                 for (on, text, name) in [(d.yuv, "YUV", "YUV"), (d.float32, "32", "32-bit")] {
                     if on {
                         row.badges.push((text, name));
@@ -494,6 +506,30 @@ fn preset_texture(app: &mut FilmcraftApp, ctx: &egui::Context, p: &filmcraft_ren
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openfx_plugins_share_one_folder() {
+        use filmcraft_project::effect::{PluginEffect, find_effect, register_plugin_effects};
+        crate::i18n::in_english(|| {
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+            let plugin = |id, name, like: &str| {
+                let def = filmcraft_project::EffectDef { id, name, category: &["OFX"], params: Vec::new(), ..find_effect(like).unwrap().clone() };
+                PluginEffect { def, points: Vec::new() }
+            };
+            register_plugin_effects(vec![
+                plugin("plugin:org.example.tape", "Tape", "crop"),
+                plugin("plugin:org.example.bridge.transition", "Bridge", "cross_dissolve"),
+                plugin("plugin:org.example.bridge", "Bridge", "crop"),
+            ]);
+            app.ui.expanded_fx = vec!["OFX".into()];
+            let rows = rows(&mut app, &ctx, "");
+            let at = rows.iter().position(|r| r.label == "OFX").expect("the folder is shown");
+            let listed: Vec<_> = rows[at + 1..].iter().take_while(|r| r.depth > 0).map(|r| (r.label.as_str(), r.depth, r.transition)).collect();
+            assert_eq!(listed, [("Bridge", 1, false), ("Bridge (Transition)", 1, true), ("Tape", 1, false)]);
+        });
+    }
 
     /// #1868: the search still finds Color Grading by the names it used to have, so someone who
     /// types "Lumetri" is not left with an empty panel.

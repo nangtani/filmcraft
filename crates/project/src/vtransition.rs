@@ -17,9 +17,12 @@ pub fn effect_folder_label(key: &str) -> &str {
     if key == COLOR_PRESETS_FOLDER_KEY { "Color Grading Presets" } else { key }
 }
 
+/// The folder of OpenFX plug-ins, effects and transitions alike. Not shown without any.
+pub const OFX_FOLDER_KEY: &str = "OFX";
+
 /// Top-level Effects panel keys, in their established order.
 pub const EFFECT_TOP_FOLDERS: &[&str] =
-    &["Presets", COLOR_PRESETS_FOLDER_KEY, "Audio Effects", "Audio Transitions", "Video Effects", "Video Transitions", "Legacy"];
+    &["Presets", COLOR_PRESETS_FOLDER_KEY, "Audio Effects", "Audio Transitions", "Video Effects", "Video Transitions", OFX_FOLDER_KEY, "Legacy"];
 
 /// The ten `Video Transitions` sub-folders, in panel order.
 pub const VIDEO_TRANSITION_FOLDERS: &[&str] =

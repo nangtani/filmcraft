@@ -26,15 +26,15 @@ RGBA `f32`. The protocol is the same as EffectCraft's.
    data folder, or name it in `FILMCRAFT_HELPER_PATH`.
 2. Install OpenFX plug-ins where they normally go (`C:\Program Files\Common Files\OFX\Plugins`,
    `/Library/OFX/Plugins`, `/usr/OFX/Plugins`), or name their folder in `OFX_PLUGIN_PATH`.
-3. Start FilmCraft. The effects are in the Effects panel under Video Effects, in the plug-in's own group,
-   and transitions under Video Transitions: drop one on a cut.
+3. Start FilmCraft. The Effects panel lists effects and transitions together under OFX: drop a
+   transition on a cut.
 
 A project keeps an effect whose plug-in is not installed, with its settings: Effect Controls shows
 it as "not installed", the picture is rendered without it, and an export reports it. A transition
 whose plug-in is missing or fails is a plain cut.
 
-A plug-in that has the transition context as well as a filter or general one is listed twice, once in
-each place. The transition reads its two clips at any time, also under the transition itself, so one
+A plug-in that has the transition context as well as a filter or general one is listed twice.
+The transition reads its two clips at any time, also under the transition itself, so one
 that bridges a jump cut (Glidecut) gets the frames either side of it.
 
 A new transition gets the length set in Settings, Timeline. A plug-in can ask for another one: OpenFX has

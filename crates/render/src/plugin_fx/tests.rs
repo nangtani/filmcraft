@@ -74,7 +74,7 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
     filmcraft_helper_host::plugin::register_plugin(Arc::new(Fake(manifest))).unwrap();
     assert!(register() >= 1);
     let def = filmcraft_project::find_effect("plugin:org.test.scale").unwrap();
-    assert_eq!(def.category, ["Video Effects", "Test"]);
+    assert_eq!(def.category, ["OFX"]);
     let mut e = def.instance();
 
     let linear = srgb_to_linear(0.8);
@@ -183,7 +183,7 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeBridge(manifest))).unwrap();
     register();
     let def = find_effect("plugin:org.test.bridge").unwrap();
-    assert_eq!((def.kind, def.category), (EffectKind::VideoTransition, &["Video Transitions", "Test"][..]));
+    assert_eq!((def.kind, def.category), (EffectKind::VideoTransition, &["OFX"][..]));
     assert_eq!(def.params.iter().map(|p| (p.id, p.animatable)).collect::<Vec<_>>(), [("amount", false)], "the host's own parameters are not shown");
     assert_eq!(filmcraft_project::vtransition::find_transition("test bridge", EffectKind::VideoTransition).map(|d| d.id), Some(def.id));
 

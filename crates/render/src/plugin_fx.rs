@@ -115,15 +115,13 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     // the host sets a transition's progress
     let shown = m.params.iter().filter(|p| m.transition.as_ref().is_none_or(|t| p.id != t.progress));
     let mut params: Vec<ParamDef> = shown.flat_map(|p| param_defs(p, &mut points)).collect();
-    let (kind, folder) = match m.transition {
-        Some(_) => (EffectKind::VideoTransition, "Video Transitions"),
-        None => (EffectKind::Video, "Video Effects"),
-    };
+    let kind = if m.transition.is_some() { EffectKind::VideoTransition } else { EffectKind::Video };
     if m.transition.is_some() {
         // like the built-in transitions, whose settings have no keyframes
         params.iter_mut().for_each(|p| p.animatable = false);
     }
-    let category = Box::leak(Box::new([folder, leak(&m.category)]));
+    // the only helper there is hosts OpenFX
+    let category = &[filmcraft_project::vtransition::OFX_FOLDER_KEY];
     let def = EffectDef { id, name: leak(&m.name), kind, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
     // a length no one could mean is as good as none
     let transition_frames = m.transition.as_ref().and_then(|t| t.frames).filter(|f| (1..=MAX_TRANSITION_FRAMES).contains(f));
