@@ -481,7 +481,17 @@ fn slider(p: &ParamObj, i: usize, integer: bool, default: f64) -> PluginParamKin
         std::mem::swap(&mut lo, &mut hi);
     }
     let digits = p.props.int(PP_DIGITS).unwrap_or(2).clamp(0, 9) as u8;
-    PluginParamKind::Slider { default, min, max, slider_min: Some(lo), slider_max: Some(hi), decimals: if integer { 0 } else { digits }, integer }
+    let decimals = if integer { 0 } else { decimals_for(digits, hi - lo) };
+    PluginParamKind::Slider { default, min, max, slider_min: Some(lo), slider_max: Some(hi), decimals, integer }
+}
+
+/// The plug-in's `digits`, or more when they would leave a slider over `range` fewer than 100
+/// steps: with 2 digits a noise level from 0 to 0.05 could only be set to a handful of values.
+fn decimals_for(digits: u8, range: f64) -> u8 {
+    if range <= 0.0 {
+        return digits;
+    }
+    (digits..=9).find(|&d| range * 10f64.powi(i32::from(d)) >= 99.5).unwrap_or(9)
 }
 
 /// The page / group path of a parameter, e.g. `Advanced/Edges`.
@@ -704,5 +714,23 @@ pub fn flat_width(kind: &PluginParamKind) -> usize {
         PluginParamKind::Color { .. } => 4,
         PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } => 0,
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decimals_for;
+
+    #[test]
+    fn a_slider_over_a_small_range_gets_enough_decimals() {
+        assert_eq!(decimals_for(2, 0.05), 4);
+        assert_eq!(decimals_for(2, 0.5), 3);
+        // enough already: as the plug-in says
+        assert_eq!(decimals_for(2, 1.0), 2);
+        assert_eq!(decimals_for(0, 360.0), 0);
+        assert_eq!(decimals_for(5, 1.0), 5);
+        // no range to go by, and one too small to reach
+        assert_eq!(decimals_for(2, 0.0), 2);
+        assert_eq!(decimals_for(2, 1e-12), 9);
     }
 }
