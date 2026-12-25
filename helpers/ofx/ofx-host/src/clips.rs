@@ -11,6 +11,8 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use rayon::prelude::*;
+
 use crate::ffi::*;
 use crate::instance::EffectObj;
 use crate::props::PropSet;
@@ -221,15 +223,21 @@ impl ClipImage {
         let row_bytes = img.row_bytes as usize;
         // SAFETY: freshly created, not shared yet.
         let out = unsafe { img.buf.bytes_mut() };
-        for j in 0..h {
+        let as_is = depth == Depth::Float && comps == Comps::Rgba;
+        out.par_chunks_mut(row_bytes.max(1)).enumerate().take(h).for_each(|(j, dst)| {
             // OFX row j (from the bottom) is FilmCraft row y1 - 1 - j.
             let sy = y1 - 1 - j;
-            let Some(row) = src.get(sy * sw + x0..sy * sw + x0 + w) else { continue };
-            let Some(dst) = out.get_mut(j * row_bytes..j * row_bytes + w * px) else { continue };
-            for (p, d) in row.iter().zip(dst.chunks_exact_mut(px)) {
-                encode_pixel(*p, depth, comps, d);
+            let Some(row) = src.get(sy * sw + x0..sy * sw + x0 + w) else { return };
+            if as_is {
+                for (p, d) in row.iter().zip(dst.as_chunks_mut::<16>().0) {
+                    *d = bytes_of(*p);
+                }
+            } else {
+                for (p, d) in row.iter().zip(dst.chunks_exact_mut(px)) {
+                    encode_pixel(*p, depth, comps, d);
+                }
             }
-        }
+        });
         img
     }
 
@@ -244,10 +252,9 @@ impl ClipImage {
         let row_bytes = self.row_bytes as usize;
         // SAFETY: the plug-in's render has returned.
         let src = unsafe { self.buf.bytes_ref() };
-        for j in 0..h {
-            let dy = h - 1 - j;
-            let Some(row) = src.get(j * row_bytes..j * row_bytes + w * px) else { continue };
-            let Some(out) = dst.get_mut(dy * w..dy * w + w) else { continue };
+        dst.par_chunks_mut(w).enumerate().for_each(|(dy, out)| {
+            let j = h - 1 - dy;
+            let Some(row) = src.get(j * row_bytes..j * row_bytes + w * px) else { return };
             for (s, d) in row.chunks_exact(px).zip(out.iter_mut()) {
                 let mut p = decode_pixel(s, self.depth, self.comps);
                 if premultiply {
@@ -262,8 +269,18 @@ impl ClipImage {
                 }
                 *d = p;
             }
-        }
+        });
     }
+}
+
+/// An RGBA float pixel as OFX stores it.
+#[inline]
+fn bytes_of(p: [f32; 4]) -> [u8; 16] {
+    let mut out = [0; 16];
+    for (v, o) in p.iter().zip(out.as_chunks_mut::<4>().0) {
+        *o = v.to_ne_bytes();
+    }
+    out
 }
 
 fn encode_pixel(p: [f32; 4], depth: Depth, comps: Comps, out: &mut [u8]) {

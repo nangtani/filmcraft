@@ -3,7 +3,8 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::effect::missing_plugin;
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -60,7 +61,22 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
     let mut after_fixed = false;
     for idx in order {
         let e = &it.effects[idx];
-        let Some(def) = e.def() else { continue };
+        let Some(def) = e.def() else {
+            if let Some(name) = missing_plugin(e) {
+                let content = RowContent::Group { effect: idx };
+                let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
+                let label = if plugins_loading() { tlf!("{name} (loading…)", name = name) } else { tlf!("{name} (not installed)", name = name) };
+                b.infos.push(
+                    PropertyRowInfo::new(row_key(clip, &content), RowKind::group(false, Some(e.enabled), None, false), label)
+                        .selected(selected)
+                        .separator_above(std::mem::take(&mut after_fixed))
+                        .automation_key(format!("effectControls.effect.{}", e.effect)),
+                );
+                b.content.push(content);
+                b.lanes.push(LaneKeys::default());
+            }
+            continue;
+        };
         let separator = if def.intrinsic {
             after_fixed = true;
             false
@@ -71,7 +87,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         let selected = app.session.state.selected_effect.as_ref().is_some_and(|s| s.clip == clip && s.index(&it.effects) == Some(idx));
         let content = RowContent::Group { effect: idx };
         b.infos.push(
-            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), crate::i18n::t(def.name).to_owned())
+            PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, Some(e.enabled), None, true), effect_label(e, def))
                 .selected(selected)
                 .separator_above(separator)
                 .automation_key(format!("effectControls.effect.{}", e.effect)),
@@ -116,6 +132,25 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             crate::panels::masks::mask_rows(app, b, clip, it, idx, e, mt);
         }
     }
+}
+
+/// The name on an effect's row; a plug-in effect that fails to render says why.
+fn effect_label(e: &EffectInstance, def: &EffectDef) -> String {
+    let name = crate::i18n::t(def.name);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(reason) = filmcraft_render::plugin_fx::failing(&e.effect) {
+        return tlf!("{name} (failed: {reason})", name = name, reason = reason);
+    }
+    let _ = e;
+    name.to_owned()
+}
+
+/// Whether plug-ins are still being found (at launch).
+fn plugins_loading() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    return filmcraft_render::plugin_fx::scanning();
+    #[cfg(target_arch = "wasm32")]
+    false
 }
 
 fn group_key(clip: ClipId, idx: usize, group: &str) -> String {
@@ -211,7 +246,19 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     }
     let RowContent::Group { effect: idx } = content else { return };
     let Some(effect) = it.effects.get(*idx) else { return };
-    let Some(def) = effect.def() else { return };
+    let Some(def) = effect.def() else {
+        // a missing plug-in's effect has no settings to act on: it can only go
+        if let Some(name) = missing_plugin(effect) {
+            let mut clear = false;
+            Menu::context(name.to_owned(), &out.items.response).show(ui, |ui, _| {
+                clear = MenuItem::new(tl!("Clear")).show(ui).ran;
+            });
+            if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
+                app.ui.status = err.to_string();
+            }
+        }
+        return;
+    };
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
@@ -413,6 +460,30 @@ mod tests {
         assert!(super::super::select_all_keyframes(&mut app));
         assert_eq!(app.ui.keyframe_selection.len(), 2);
         assert!(app.ui.keyframe_selection.iter().all(|k| k.param == "p4_lon"));
+    }
+
+    /// A plug-in that isn't installed keeps its effect in the list, by name, without a parameter row.
+    #[test]
+    fn an_effect_of_a_missing_plugin_is_shown_and_can_be_removed() {
+        let _english = crate::i18n::English::hold();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let mut gone = filmcraft_project::find_effect("invert").unwrap().instance();
+        gone.effect = "plugin:org.example.glow".into();
+        gone.params.insert(filmcraft_project::effect::PLUGIN_NAME.into(), filmcraft_project::Param::new(ParamValue::Text("Example Glow".into())));
+        let project = std::sync::Arc::make_mut(&mut session.project);
+        project.sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects = vec![gone];
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let (_, item, _) = super::super::selected_clips(&app).remove(0);
+        let mut rows = RowsBuild::default();
+        effect_rows(&mut app, &mut rows, clip, &item, Tick::ZERO);
+        assert_eq!(rows.content, [RowContent::Group { effect: 0 }]);
+        assert_eq!(rows.infos[0].label.as_str(), "Example Glow (not installed)");
+        app.session.execute("effects.remove", json!({"clip": clip.0, "index": 0})).unwrap();
+        assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects.is_empty());
     }
 
     #[test]

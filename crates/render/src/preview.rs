@@ -316,6 +316,10 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
         c.name.clear();
     }
     h.json(&c);
+    // a preview made while a plug-in was missing left its effect out
+    if c.effects.iter().any(|e| e.enabled && filmcraft_project::effect::missing_plugin(e).is_some()) {
+        h.json(&"plugin-missing");
+    }
     hash_source(h, project, it.item, kind, depth);
 }
 

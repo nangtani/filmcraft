@@ -1,7 +1,8 @@
 # filmcraft-helper-ofx
 
 A separate program that runs [OpenFX](https://openfx.org/) (OFX 1.4) image-effect plug-ins for
-FilmCraft. **Status: the helper and its link work; FilmCraft itself does not use them yet.**
+FilmCraft. Without this program installed,
+FilmCraft has no plug-ins and behaves as before.
 
 Plug-ins are closed-source native code, and calling them needs `unsafe`, which the FilmCraft
 workspace forbids. So they run here, in another process with its own Cargo workspace. If a plug-in
@@ -19,7 +20,23 @@ again. An effect that keeps crashing it is turned off.
 Messages are lines of JSON over stdin / stdout. Pixels go through a shared file as premultiplied
 RGBA `f32`. The protocol is the same as EffectCraft's.
 
+## Use it
+
+1. Put `filmcraft-helper-ofx` in a `helpers` folder next to the FilmCraft program or in FilmCraft's
+   data folder, or name it in `FILMCRAFT_HELPER_PATH`.
+2. Install OpenFX plug-ins where they normally go (`C:\Program Files\Common Files\OFX\Plugins`,
+   `/Library/OFX/Plugins`, `/usr/OFX/Plugins`), or name their folder in `OFX_PLUGIN_PATH`.
+3. Start FilmCraft. The effects are in the Effects panel under Video Effects, in the plug-in's own group.
+
+A project keeps an effect whose plug-in is not installed, with its settings: Effect Controls shows
+it as "not installed", the picture is rendered without it, and an export reports it.
+
 ## Limits
+
+- Filters only: no transitions, generators or retimers. A plug-in that also has the general context
+  (Glidecut) works on a single clip; to use it across a cut, nest the clips and apply it to the nest. A plug-in's extra layer inputs are empty.
+- On an adjustment layer a plug-in can't read other frames.
+- What a plug-in draws outside the clip's own picture (a glow past its edge) is cut off.
 
 - CPU rendering only: no GPU or OpenGL, and no on-screen controls.
 - Push buttons and values a plug-in sets itself are not passed back.

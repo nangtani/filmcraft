@@ -582,6 +582,24 @@ impl OsRequests {
     }
 }
 
+/// Find the installed effect plug-ins on a thread of their own: a large collection takes a while.
+/// Their effects appear, and frames that use them render again, when they are ready.
+fn load_plugins(config_dir: Option<std::path::PathBuf>, ctx: eframe::egui::Context) {
+    let run = move || {
+        let found = filmcraft_render::plugin_fx::scan(config_dir);
+        for e in &found.errors {
+            log::warn!("effect plug-in: {e}");
+        }
+        if found.added > 0 {
+            log::info!("{} plug-in effects", found.added);
+        }
+        ctx.request_repaint();
+    };
+    if let Err(e) = std::thread::Builder::new().name("filmcraft-plugins".into()).spawn(run) {
+        log::warn!("effect plug-ins unavailable: {e}");
+    }
+}
+
 /// Creates the app once eframe has its window and graphics device; sets `created` when it runs,
 /// and confirms the graphics mode once two frames have painted. The files the OS asked to open by
 /// then open like the ones on the command line.
@@ -635,6 +653,7 @@ fn app_creator(
             }),
         );
         let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
+        load_plugins(data_dir.clone().or_else(default_data_dir), cc.egui_ctx.clone());
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;

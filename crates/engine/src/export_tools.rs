@@ -680,8 +680,17 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         return Ok(id);
     }
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+        let plugins = PluginUse::start(&project, seq);
+        let mut r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
             .map_err(|e| e.to_string());
+        if let Ok(report) = &mut r {
+            let warnings = plugins.warnings();
+            if let Some(first) = warnings.first() {
+                let mut status = prog.status.lock().unwrap_or_else(|x| x.into_inner());
+                *status = format!("{status} - {first}");
+            }
+            report.warnings.extend(warnings);
+        }
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
@@ -697,6 +706,72 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         spawn_job(s, id, "filmcraft-export", run)?;
     }
     Ok(id)
+}
+
+/// The plug-in effects a sequence uses, to say which of them an export left out.
+struct PluginUse {
+    /// Names of effects whose plug-in is not installed.
+    missing: Vec<String>,
+    /// Name, id and failed renders before the export of the installed ones.
+    used: Vec<(&'static str, String, u64)>,
+}
+
+/// How often plug-in effect `id` has failed to render, and the last reason.
+fn plugin_failures(id: &str) -> (u64, String) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(f) = filmcraft_render::plugin_fx::failures(id) {
+        return f;
+    }
+    let _ = id;
+    Default::default()
+}
+
+impl PluginUse {
+    fn start(project: &Project, seq: ItemId) -> Self {
+        let mut effects = std::collections::BTreeMap::new();
+        plugin_effects_in(project, seq, &mut Default::default(), &mut effects);
+        #[cfg(not(target_arch = "wasm32"))]
+        if !effects.is_empty() {
+            filmcraft_render::plugin_fx::wait_for_scan();
+        }
+        let (mut missing, mut used) = (Vec::new(), Vec::new());
+        for (id, e) in effects {
+            match (filmcraft_project::effect::missing_plugin(e), e.def()) {
+                (Some(name), _) => missing.push(name.to_owned()),
+                (None, Some(def)) => used.push((def.name, id.to_owned(), plugin_failures(id).0)),
+                (None, None) => {}
+            }
+        }
+        PluginUse { missing, used }
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        let missing = self.missing.iter().map(|name| format!("the effect {name} was left out: its plug-in is not installed"));
+        let failed = self.used.iter().filter_map(|(name, id, before)| {
+            let (count, reason) = plugin_failures(id);
+            (count > *before).then(|| format!("the effect {name} was left out of some frames: {reason}"))
+        });
+        missing.chain(failed).collect()
+    }
+}
+
+/// Adds the enabled plug-in effects of `seq` and the sequences nested in it, by effect id.
+fn plugin_effects_in<'a>(
+    project: &'a Project,
+    seq: ItemId,
+    seen: &mut std::collections::HashSet<ItemId>,
+    out: &mut std::collections::BTreeMap<&'a str, &'a filmcraft_project::EffectInstance>,
+) {
+    if !seen.insert(seq) {
+        return;
+    }
+    let Some(q) = project.sequence(seq) else { return };
+    for it in q.video_tracks.iter().flat_map(|t| &t.items).filter(|it| it.enabled) {
+        for e in it.effects.iter().filter(|e| e.enabled && e.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX)) {
+            out.insert(&e.effect, e);
+        }
+        plugin_effects_in(project, it.item, seen, out);
+    }
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the

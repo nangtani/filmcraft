@@ -1,0 +1,32 @@
+//! Plug-in effects that are not installed: the project keeps them, and an export says so.
+
+use crate::Session;
+use filmcraft_project::effect::PLUGIN_NAME;
+use filmcraft_project::{Param, ParamValue};
+use serde_json::json;
+
+#[test]
+fn a_missing_plugin_survives_saving_and_is_reported_by_an_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let mut gone = filmcraft_project::find_effect("invert").unwrap().instance();
+    gone.effect = "plugin:org.example.glow".into();
+    gone.params.insert(PLUGIN_NAME.into(), Param::new(ParamValue::Text("Example Glow".into())));
+    gone.params.insert("radius".into(), Param::new(ParamValue::Float(12.5)));
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(gone.clone());
+
+    let saved = dir.path().join("p.fcproj");
+    let path = s.execute("file.saveAs", json!({"path": saved})).unwrap()["path"].as_str().map_or(saved.clone(), Into::into);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let kept = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.last().unwrap().clone();
+    assert_eq!(kept, gone);
+
+    let out = s
+        .execute("file.exportMedia", json!({"path": dir.path().join("o.png"), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "width": 64, "height": 36, "wait": true}))
+        .unwrap();
+    assert_eq!(out["result"]["warnings"], json!(["the effect Example Glow was left out: its plug-in is not installed"]), "{out}");
+}

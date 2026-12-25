@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParams};
@@ -152,11 +151,40 @@ enum Failure {
     Broken(String),
 }
 
-/// Whose turn it is to talk to the helper: one thread at a time, re-entered by that thread for
-/// nested renders.
+thread_local! {
+    /// Who this thread acts as when it takes a helper's turn (see [`turn_id`]).
+    static TURN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Who this thread acts as when it takes a helper's turn: itself, unless [`with_turn_id`] says it
+/// works for another.
+pub fn turn_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    if TURN.get() == 0 {
+        TURN.set(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    }
+    TURN.get()
+}
+
+/// Run `f` acting as `id`: a host that answers a render's question on another thread passes the
+/// asking thread's [`turn_id`], so a render nested in the answer goes to the helper instead of
+/// waiting for the turn its own caller holds.
+pub fn with_turn_id<R>(id: u64, f: impl FnOnce() -> R) -> R {
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TURN.set(self.0);
+        }
+    }
+    let _restore = Restore(TURN.replace(id));
+    f()
+}
+
+/// Whose turn it is to talk to the helper: one [`turn_id`] at a time, re-entered by it for nested
+/// renders.
 #[derive(Default)]
 struct Turn {
-    owner: Option<ThreadId>,
+    owner: Option<u64>,
     depth: u32,
 }
 
@@ -285,7 +313,7 @@ impl Helper {
     }
 
     fn take_turn(&self) -> Result<TurnGuard<'_>, String> {
-        let me = std::thread::current().id();
+        let me = turn_id();
         // Bounded, so a thread that can't get the helper (its holder waiting for work that a
         // blocked thread pool would have to do) fails instead of hanging forever.
         let limit = load_timeout();

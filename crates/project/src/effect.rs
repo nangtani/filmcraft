@@ -16,6 +16,11 @@ mod audio;
 use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
+mod plugin;
+pub use plugin::{
+    PLUGIN_NAME, PLUGIN_PREFIX, PluginEffect, all_effect_defs, missing_plugin, plugin_effect_defs, plugin_effects_revision, register_plugin_effects,
+};
+
 mod vfx;
 pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
 
@@ -102,6 +107,9 @@ impl EffectDef {
         }
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if self.id.starts_with(PLUGIN_PREFIX) {
+            params.insert(PLUGIN_NAME.to_string(), Param::new(ParamValue::Text(self.name.to_string())));
         }
         EffectInstance {
             effect: self.id.to_string(),
@@ -1129,13 +1137,15 @@ fn build_effects() -> Vec<EffectDef> {
     v
 }
 
+/// The built-in effects. [`all_effect_defs`] adds those of plug-ins.
 pub fn effect_defs() -> &'static [EffectDef] {
     static DEFS: OnceLock<Vec<EffectDef>> = OnceLock::new();
     DEFS.get_or_init(build_effects)
 }
 
+/// The effect `id`, built in or registered by a plug-in.
 pub fn find_effect(id: &str) -> Option<&'static EffectDef> {
-    effect_defs().iter().find(|e| e.id == id)
+    effect_defs().iter().find(|e| e.id == id).or_else(|| plugin::find(id))
 }
 
 /// Case-insensitive lookup by id or display name.
@@ -1146,7 +1156,7 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
         "lumetri" | "lumetri color" | "color grade" => Some("lumetri"),
         _ => None,
     };
-    legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
+    legacy_id.and_then(find_effect).or_else(|| all_effect_defs().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
 /// Names a user may type into the Effects panel search for an effect whose display label

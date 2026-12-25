@@ -56,7 +56,7 @@ and `filmcraft-cli`.
 | `project` | L1 | document model, effect definitions, keyframes |
 | `audio-dsp` | L1 | loudness metering (BS.1770 / R128), audio effects, channel layouts (BS.775 up/downmix, 5.1 panner), music remix analysis; no dependencies |
 | `text` | L1 | text engine: font database (bundled OFL fonts + system fonts), shaping (harfrust), bidi, line breaking, paragraph layout, glyph/path rasteriser, strokes ([crates/text/README.md](../crates/text/README.md)) |
-| `helper-host` | L1 | external effect helpers: finds and starts helper programs, sends them frames over a versioned pipe + shared-file protocol, restarts them after a crash; no native code ([helpers/ofx/README.md](../helpers/ofx/README.md)). Not wired into the app yet |
+| `helper-host` | L1 | external effect helpers: finds and starts helper programs, sends them frames over a versioned pipe + shared-file protocol, restarts them after a crash; no native code ([helpers/ofx/README.md](../helpers/ofx/README.md)). `render::plugin_fx` registers the effects it offers and renders them |
 | `edit` | L2 | pure edit algebra (insert, overwrite, razor, ripple, roll, slip, slide, rate stretch…; text-based editing: `edit::transcript`) |
 | `tts` | L2 | text to speech: `Voice` trait, voice catalogue, pause markers, built-in formant voices; Kokoro-82M natural voices on candle and their pinned package catalogue (feature `kokoro`) and its verified downloader (feature `download`). Same-layer edge to `tts-text` |
 | `tts-text` | L2 | text front end for narration: normalizer (numbers, money, dates, acronyms, pauses) and English pronunciation (CMUdict + letter-to-sound) to Kokoro phonemes |

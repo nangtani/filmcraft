@@ -46,6 +46,10 @@ pub trait FxEnv: Sync {
     /// The clip's layer `dt` timeline seconds from now, with the effects before `upto` applied,
     /// at the current working size. Temporal effects among those are skipped (no recursion).
     fn frame(&self, dt: f64, upto: &EffectInstance) -> Option<Image>;
+    /// The time keyframes are evaluated at, `dt` timeline seconds from now.
+    fn effect_time(&self, _dt: f64) -> Option<Tick> {
+        None
+    }
     /// The clip's raw picture `dt` seconds from now at `scale` × its source size (analysis).
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image>;
     /// Video track `index` (0 = V1) rendered alone at this time, output-sized.
@@ -146,6 +150,9 @@ impl FxEnv for ItemEnv<'_> {
             }
         }
         Some(img)
+    }
+    fn effect_time(&self, dt: f64) -> Option<Tick> {
+        Some(self.item.effect_time_at(self.t + Tick::from_seconds_f64(dt)))
     }
     fn source_frame(&self, dt: f64, scale: f32) -> Option<Image> {
         let t2 = self.t + Tick::from_seconds_f64(dt);

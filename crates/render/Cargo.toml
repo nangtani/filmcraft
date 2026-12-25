@@ -24,6 +24,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 
+# Plug-in effects run in helper programs (`plugin_fx`); a browser has no processes to start.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+filmcraft-helper-host = { workspace = true }
+
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 

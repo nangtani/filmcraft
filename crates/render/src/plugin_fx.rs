@@ -1,0 +1,399 @@
+//! Plug-in effects: effects that run in a helper program (`filmcraft-helper-host`), such as
+//! OpenFX plug-ins.
+//!
+//! [`scan`] starts the helpers it finds and registers their effects with `filmcraft-project`, so
+//! they are listed, keyframed and saved like built-in ones. [`apply`] renders one: it sends the
+//! layer to the helper and takes the result back. An effect that fails leaves the layer as it was,
+//! and [`failures`] counts it so an export can say so.
+//!
+//! Plug-ins get display-encoded colour (premultiplied), which is what video plug-ins expect,
+//! rather than FilmCraft's linear light. The curve has no clamp, so values above white survive.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+
+use filmcraft_color::{linear_to_srgb, srgb_to_linear};
+use filmcraft_geom::Vec2;
+use filmcraft_helper_host::client::{turn_id, with_turn_id};
+use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, plugins};
+use filmcraft_project::effect::{PLUGIN_PREFIX, PluginEffect, register_plugin_effects};
+use filmcraft_project::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, ParamValue};
+use filmcraft_time::Tick;
+use rayon::prelude::*;
+
+use crate::effects::FxCtx;
+use crate::image::Image;
+
+/// The most transparent pixels a plug-in may ask for around the layer.
+const MAX_PADDING: u32 = 2048;
+
+type Px = [f32; 4];
+
+fn registry() -> &'static RwLock<HashMap<&'static str, Arc<dyn EffectPlugin>>> {
+    static R: OnceLock<RwLock<HashMap<&'static str, Arc<dyn EffectPlugin>>>> = OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+/// What [`scan`] found.
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    /// Effects registered by this scan.
+    pub added: usize,
+    /// Helpers or plug-ins that could not be loaded, and why.
+    pub errors: Vec<String>,
+}
+
+/// Start the effect helpers installed next to the app, in `config_dir` and on
+/// `FILMCRAFT_HELPER_PATH`, and register their effects. Does nothing when there is no helper.
+/// Slow with large plug-in collections: call it off the UI thread.
+pub fn scan(config_dir: Option<PathBuf>) -> Scan {
+    if let Some(dir) = &config_dir {
+        filmcraft_helper_host::blocklist::set_state_dir(dir.clone());
+    }
+    scan_paths(&filmcraft_helper_host::default_search_paths(config_dir.as_deref()))
+}
+
+/// Held while a scan runs.
+static SCANNING: Mutex<()> = Mutex::new(());
+
+/// Whether a scan is running: an effect that is missing now may be about to arrive.
+pub fn scanning() -> bool {
+    matches!(SCANNING.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+}
+
+/// Wait for a running scan, so an export started right after launch has its plug-ins.
+pub fn wait_for_scan() {
+    drop(SCANNING.lock().unwrap_or_else(PoisonError::into_inner));
+}
+
+/// [`scan`] for the helper programs in `paths` only.
+pub fn scan_paths(paths: &[PathBuf]) -> Scan {
+    let _scanning = SCANNING.lock().unwrap_or_else(PoisonError::into_inner);
+    let found = filmcraft_helper_host::scan_paths(paths, false);
+    let errors = found["errors"].as_array().into_iter().flatten().filter_map(|e| e.as_str().map(str::to_owned)).collect();
+    Scan { added: register(), errors }
+}
+
+/// Register the effects helpers offer that are not registered yet.
+fn register() -> usize {
+    let mut effects = Vec::new();
+    let mut known = registry().write().unwrap_or_else(PoisonError::into_inner);
+    for p in plugins() {
+        let id = format!("{PLUGIN_PREFIX}{}", p.manifest().id);
+        if known.contains_key(id.as_str()) {
+            continue;
+        }
+        let id = leak(&id);
+        effects.push(definition(id, p.manifest()));
+        known.insert(id, p);
+    }
+    // the renderer knows them before anything can apply them
+    drop(known);
+    register_plugin_effects(effects)
+}
+
+/// Definitions live as long as the app, like the built-in ones.
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_owned().into_boxed_str())
+}
+
+/// The parameter holding the depth of a 3D point, whose x and y are a point parameter.
+fn depth_id(id: &str) -> String {
+    format!("{id}__z")
+}
+
+fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
+    let mut points = Vec::new();
+    let params = m.params.iter().flat_map(|p| param_defs(p, &mut points)).collect();
+    let category = Box::leak(Box::new(["Video Effects", leak(&m.category)]));
+    let def = EffectDef { id, name: leak(&m.name), kind: EffectKind::Video, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
+    PluginEffect { def, points }
+}
+
+/// The rows of a plug-in parameter. Layer inputs and hidden plug-in data have none.
+fn param_defs(p: &PluginParam, points: &mut Vec<(&'static str, (f64, f64))>) -> Vec<ParamDef> {
+    let id = leak(&p.id);
+    let label = leak(&p.name);
+    let group = (!p.group.is_empty()).then(|| leak(&p.group));
+    let def = |id, label, kind, default, animatable| ParamDef { id, label, kind, default, animatable, group };
+    let depth = |z| ParamKind::Float { min: -1e6, max: 1e6, soft_min: z - 1000.0, soft_max: z + 1000.0, unit: "", decimals: 2 };
+    let auto = || ParamValue::Vec2(Vec2::new(f64::NAN, f64::NAN));
+    match &p.kind {
+        PluginParamKind::Slider { default, min, max, slider_min, slider_max, decimals, integer } => {
+            let kind = ParamKind::Float {
+                min: *min,
+                max: *max,
+                soft_min: slider_min.unwrap_or(*min),
+                soft_max: slider_max.unwrap_or(*max),
+                unit: "",
+                decimals: if *integer { 0 } else { *decimals },
+            };
+            vec![def(id, label, kind, ParamValue::Float(*default), true)]
+        }
+        PluginParamKind::Angle { default } => vec![def(id, label, ParamKind::Angle, ParamValue::Float(*default), true)],
+        PluginParamKind::Checkbox { default } => vec![def(id, label, ParamKind::Bool, ParamValue::Bool(*default), true)],
+        PluginParamKind::Popup { options, default } => {
+            let options: Vec<&'static str> = options.iter().map(|o| leak(o)).collect();
+            vec![def(id, label, ParamKind::Choice(Box::leak(options.into_boxed_slice())), ParamValue::Choice(*default), false)]
+        }
+        PluginParamKind::Point { default } => {
+            points.push((id, (default[0], default[1])));
+            vec![def(id, label, ParamKind::Point, auto(), true)]
+        }
+        PluginParamKind::Color { default } => vec![def(id, label, ParamKind::Color, ParamValue::Color(default.map(|v| v as f32)), true)],
+        PluginParamKind::Point3 { default } => {
+            let z = def(leak(&depth_id(id)), leak(&format!("{label} Z")), depth(default[2]), ParamValue::Float(default[2]), true);
+            let mut xy = def(id, label, ParamKind::Point, ParamValue::Vec2(Vec2::new(default[0], default[1])), true);
+            xy.group = group;
+            vec![xy, z]
+        }
+        PluginParamKind::Text { default } => vec![def(id, label, ParamKind::Text, ParamValue::Text(default.clone()), false)],
+        PluginParamKind::Layer | PluginParamKind::Hidden { .. } => Vec::new(),
+    }
+}
+
+/// Where the layer sits in the buffer a plug-in gets.
+#[derive(Clone, Copy)]
+struct Grid {
+    /// Transparent pixels added on every side.
+    pad: u32,
+    /// Buffer pixels per full-resolution clip pixel.
+    scale: f64,
+    /// The layer's size in clip pixels.
+    layer: [f64; 2],
+}
+
+/// Parameter values at `t` in declaration order, as plug-in API 2 wants them. A parameter the
+/// instance does not have reads as its default.
+fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64>, Vec<String>) {
+    let (mut flat, mut texts) = (Vec::with_capacity(m.flat_len()), Vec::new());
+    let value = |id: &str| e.param(id).map(|p| p.value_at(t));
+    let number = |id: &str, default: f64| match value(id) {
+        Some(ParamValue::Float(v)) if v.is_finite() => v,
+        _ => default,
+    };
+    let place = |v: f64| v * g.scale + f64::from(g.pad);
+    let point = |flat: &mut Vec<f64>, id: &str, default: [f64; 2]| {
+        let v = match value(id) {
+            Some(ParamValue::Vec2(v)) => [v.x, v.y],
+            _ => default,
+        };
+        flat.extend([0, 1].map(|i| place(if v[i].is_finite() { v[i] } else { default[i] })));
+    };
+    for p in &m.params {
+        match &p.kind {
+            PluginParamKind::Slider { default, integer, min, max, .. } => {
+                let v = number(&p.id, *default).clamp(*min, *max);
+                flat.push(if *integer { v.round() } else { v });
+            }
+            PluginParamKind::Angle { default } => flat.push(number(&p.id, *default)),
+            PluginParamKind::Checkbox { default } => flat.push(f64::from(u8::from(value(&p.id).and_then(|v| v.as_bool()).unwrap_or(*default)))),
+            PluginParamKind::Popup { default, options } => {
+                let i = match value(&p.id) {
+                    Some(ParamValue::Choice(i)) if (i as usize) < options.len() => i,
+                    _ => *default,
+                };
+                flat.push(f64::from(i));
+            }
+            PluginParamKind::Point { default } => point(&mut flat, &p.id, [default[0] * g.layer[0], default[1] * g.layer[1]]),
+            PluginParamKind::Point3 { default } => {
+                point(&mut flat, &p.id, [default[0], default[1]]);
+                flat.push(number(&depth_id(&p.id), default[2]));
+            }
+            PluginParamKind::Color { default } => match value(&p.id).and_then(|v| v.as_color()) {
+                Some(c) => flat.extend(c.map(f64::from)),
+                None => flat.extend(default),
+            },
+            PluginParamKind::Layer => flat.push(-1.0),
+            PluginParamKind::Text { default } | PluginParamKind::Hidden { default } => texts.push(match value(&p.id) {
+                Some(ParamValue::Text(s)) => s,
+                _ => default.clone(),
+            }),
+        }
+    }
+    (flat, texts)
+}
+
+/// Apply `f` to the straight colour of a premultiplied pixel.
+#[inline]
+fn map_colour(p: Px, f: impl Fn(f32) -> f32) -> Px {
+    let a = p[3];
+    if a == 1.0 {
+        [f(p[0]), f(p[1]), f(p[2]), a]
+    } else if a > 0.0 {
+        [f(p[0] / a) * a, f(p[1] / a) * a, f(p[2] / a) * a, a]
+    } else {
+        p
+    }
+}
+
+/// The layer in display-encoded colour with `pad` transparent pixels around it.
+fn encode(img: &Image, pad: u32) -> (u32, u32, Vec<Px>) {
+    let pad = pad as usize;
+    let (w, h) = (img.w + 2 * pad, img.h + 2 * pad);
+    let mut out = vec![[0.0; 4]; w * h];
+    let (src, _) = img.px.as_chunks::<4>();
+    out.par_chunks_mut(w).skip(pad).zip(src.par_chunks(img.w.max(1))).for_each(|(row, src)| {
+        for (d, s) in row.iter_mut().skip(pad).zip(src) {
+            *d = map_colour(*s, linear_to_srgb);
+        }
+    });
+    (w as u32, h as u32, out)
+}
+
+/// Put a padded, display-encoded result back into the layer.
+fn decode(img: &mut Image, pad: u32, width: u32, pixels: &[Px]) {
+    let (pad, w) = (pad as usize, img.w.max(1));
+    img.px.par_chunks_mut(w * 4).zip(pixels.par_chunks(width as usize).skip(pad)).for_each(|(row, src)| {
+        for (d, s) in row.as_chunks_mut::<4>().0.iter_mut().zip(src.iter().skip(pad)) {
+            *d = map_colour(*s, srgb_to_linear);
+        }
+    });
+}
+
+/// Answers a plug-in's questions during a render.
+struct Host<'a> {
+    e: &'a EffectInstance,
+    cx: &'a FxCtx<'a>,
+    manifest: &'a PluginManifest,
+    grid: Grid,
+    key: u64,
+}
+
+impl PluginHost for Host<'_> {
+    fn input_at(&self, t: f64) -> Option<PluginImage> {
+        let (env, e, dt) = (self.cx.env?, self.e, t - self.cx.seconds);
+        let img = elsewhere(|| env.frame(dt, e))??;
+        let (width, height, pixels) = encode(&img, 0);
+        Some(PluginImage { width, height, pixels, origin: [0.0; 2], scale: self.grid.scale })
+    }
+    fn layer_input(&self, _: &str, _: f64) -> Option<PluginImage> {
+        None
+    }
+    fn params_at(&self, t: f64) -> Option<(Vec<f64>, Vec<String>)> {
+        let dt = t - self.cx.seconds;
+        let at = self.cx.env.and_then(|env| env.effect_time(dt)).unwrap_or(self.cx.t + Tick::from_seconds_f64(dt));
+        Some(flatten(self.manifest, self.e, at, self.grid))
+    }
+    fn param_key_times(&self, id: &str) -> Vec<f64> {
+        let keys = self.e.param(id).map(|p| p.keyframes.as_slice()).unwrap_or_default();
+        keys.iter().map(|k| (k.time - self.cx.t).seconds() + self.cx.seconds).collect()
+    }
+    fn frame_rate(&self) -> f64 {
+        self.cx.frame_rate
+    }
+    fn time(&self) -> f64 {
+        self.cx.seconds
+    }
+    fn instance_key(&self) -> u64 {
+        self.key
+    }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        self.cx.env.map(|env| (0.0, env.clip_seconds()))
+    }
+}
+
+/// Run `f` on a thread pool of its own and wait without taking other work.
+///
+/// Answering a plug-in renders another frame while this thread holds the helper's turn. On the
+/// shared pool, this thread would pick up other frames while it waits, and threads doing part of
+/// the answer could pick up a frame that needs the helper and block on that turn: neither would
+/// finish. The answer still acts as this thread for the helper, so an effect of the same helper
+/// inside it goes through.
+fn elsewhere<R: Send>(f: impl FnOnce() -> R + Send) -> Option<R> {
+    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+    let pool = POOL
+        .get_or_init(|| {
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 16);
+            rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filmcraft-plugin-input-{i}")).build().ok()
+        })
+        .as_ref()?;
+    let (turn, hints) = (turn_id(), filmcraft_media::cancel::Context::current());
+    std::thread::scope(|s| {
+        let run = move || pool.install(|| hints.run(|| with_turn_id(turn, f)));
+        std::thread::Builder::new().name("filmcraft-plugin-input".into()).spawn_scoped(s, run).ok()?.join().ok()
+    })
+}
+
+#[derive(Default)]
+struct Failures {
+    count: u64,
+    reason: String,
+    /// The latest render failed.
+    now: bool,
+}
+
+/// Renders that failed since the app started, by effect id.
+fn failed() -> &'static Mutex<HashMap<String, Failures>> {
+    static F: OnceLock<Mutex<HashMap<String, Failures>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// How often plug-in effect `id` has failed to render since the app started, and the last reason.
+pub fn failures(id: &str) -> Option<(u64, String)> {
+    failed().lock().unwrap_or_else(PoisonError::into_inner).get(id).map(|f| (f.count, f.reason.clone()))
+}
+
+/// Why the latest render of plug-in effect `id` failed; `None` when it worked.
+pub fn failing(id: &str) -> Option<String> {
+    failed().lock().unwrap_or_else(PoisonError::into_inner).get(id).filter(|f| f.now).map(|f| f.reason.clone())
+}
+
+fn note_failure(e: &EffectInstance, reason: String) {
+    let mut failed = failed().lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = failed.entry(e.effect.clone()).or_default();
+    // a broken plug-in fails on every frame: log each reason once
+    if entry.reason != reason {
+        log::warn!("{}: {reason}", e.effect);
+    }
+    *entry = Failures { count: entry.count.saturating_add(1), reason, now: true };
+}
+
+/// Render `e` if it is a registered plug-in effect; `false` when it is not one.
+pub(crate) fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
+    if !e.effect.starts_with(PLUGIN_PREFIX) {
+        return false;
+    }
+    let plugin = registry().read().unwrap_or_else(PoisonError::into_inner).get(e.effect.as_str()).cloned();
+    let Some(plugin) = plugin else { return false };
+    match render(img, e, cx, plugin.as_ref()) {
+        Err(reason) => note_failure(e, reason),
+        Ok(()) => {
+            if let Some(f) = failed().lock().unwrap_or_else(PoisonError::into_inner).get_mut(&e.effect) {
+                f.now = false;
+            }
+        }
+    }
+    true
+}
+
+fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPlugin) -> Result<(), String> {
+    let manifest = plugin.manifest();
+    let scale = f64::from(cx.px_scale);
+    if !(scale.is_finite() && scale > 0.0) {
+        return Err("the layer has no usable size".into());
+    }
+    // The same plug-in on the same clip keeps one native instance between frames.
+    let mut h = DefaultHasher::new();
+    (cx.env.map(|env| env.clip_key()), cx.clip_name, &e.effect).hash(&mut h);
+    let key = h.finish();
+
+    let mut grid = Grid { pad: 0, scale, layer: [img.w as f64 / scale, img.h as f64 / scale] };
+    let (mut flat, texts) = flatten(manifest, e, cx.t, grid);
+    grid.pad = plugin.padding(&PluginParams { manifest, flat: &flat, texts: &texts }, cx.seconds, scale, grid.layer, key).min(MAX_PADDING);
+    if grid.pad > 0 {
+        // points are measured in the padded buffer
+        flat = flatten(manifest, e, cx.t, grid).0;
+    }
+    let params = PluginParams { manifest, flat: &flat, texts: &texts };
+    let (width, height, mut pixels) = encode(img, grid.pad);
+    let mut frame = PluginFrame { width, height, pixels: &mut pixels, scale, origin: [f64::from(grid.pad); 2], layer_size: grid.layer };
+    plugin.render_v2(&mut frame, &params, cx.seconds, &Host { e, cx, manifest, grid, key })?;
+    decode(img, grid.pad, width, &pixels);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

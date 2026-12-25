@@ -193,6 +193,13 @@ enum Backend {
     Bridge(BridgeClient),
 }
 
+/// Find the installed effect plug-ins before anything is rendered; without a helper this does nothing.
+fn load_plugins(config_dir: Option<std::path::PathBuf>) {
+    for e in filmcraft_render::plugin_fx::scan(config_dir).errors {
+        diag(format_args!("filmcraft-cli: effect plug-in: {e}"));
+    }
+}
+
 impl Backend {
     fn open(a: &Args) -> Self {
         if let Some(addr) = a.opt("--bridge") {
@@ -203,9 +210,11 @@ impl Backend {
         }
         let mut s = Session::default();
         // user export presets (and other per-user libraries) from the data directory
-        if let Some(dir) = a.opt("--data-dir").map(std::path::PathBuf::from).or_else(filmcraft_engine::autosave::default_data_dir) {
-            s.export_presets.set_dir(&dir);
+        let data_dir = a.opt("--data-dir").map(std::path::PathBuf::from).or_else(filmcraft_engine::autosave::default_data_dir);
+        if let Some(dir) = &data_dir {
+            s.export_presets.set_dir(dir);
         }
+        load_plugins(data_dir);
         if let Some(p) = a.opt("--project") {
             if let Err(e) = s.execute("file.open", json!({"path": p})) {
                 fail(e);
@@ -718,6 +727,7 @@ fn live_config(a: &Args, when_closed: Option<filmcraft_automation::live::WhenApp
         Box::new(move || {
             let mut s = Session::default();
             s.export_presets.set_dir(&presets);
+            load_plugins(Some(presets.clone()));
             Ok(s)
         }),
     );

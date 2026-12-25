@@ -351,13 +351,13 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
     status("DescribeInContext", entry.call(ACT_DESCRIBE_IN_CONTEXT, desc.handle(), Some(&inp), None))?;
 
     // Clips: Output; the effect's own layer; everything else becomes a Layer parameter.
-    let input_name = if context == CTX_TRANSITION { CLIP_SOURCE_FROM } else { CLIP_SOURCE };
     let mut clip_infos: Vec<(String, Comps, bool)> = Vec::new();
     desc.each_clip(|c| clip_infos.push((c.name.clone(), pick_comps(&c.props.strs(IE_SUPPORTED_COMPONENTS)), c.props.flag(CLIP_OPTIONAL, false))));
     if !clip_infos.iter().any(|(n, ..)| n == CLIP_OUTPUT) {
         return Err(format!("{ofx_id}: describes no Output clip"));
     }
-    let layer_clips: Vec<String> = clip_infos.iter().filter(|(n, ..)| n != CLIP_OUTPUT && n != input_name).map(|(n, ..)| n.clone()).collect();
+    let input_name = input_clip(context, &clip_infos).unwrap_or_default();
+    let layer_clips: Vec<String> = clip_infos.iter().filter(|(n, ..)| n != CLIP_OUTPUT && *n != input_name).map(|(n, ..)| n.clone()).collect();
     let page_order = desc.props.strs(IE_PARAM_PAGE_ORDER);
     let mapped = map_params(&desc.params, &page_order, &layer_clips);
 
@@ -400,9 +400,29 @@ fn describe_plugin(ptr: *mut OfxPlugin, bin: &Path, bundle: &str, lock: Arc<Mute
     Ok(Some(LoadedEffect { id, name, category, ofx_id, context: short_context(context).to_string(), bundle: bundle.to_string() }))
 }
 
+/// The clip that is the effect's own layer. The general context leaves clip names to the plug-in:
+/// without a `Source`, the first clip it requires is meant, else its first one.
+fn input_clip(context: &str, clips: &[(String, Comps, bool)]) -> Option<String> {
+    let named = if context == CTX_TRANSITION { CLIP_SOURCE_FROM } else { CLIP_SOURCE };
+    let inputs = || clips.iter().filter(|(n, ..)| n != CLIP_OUTPUT);
+    let found = inputs().find(|(n, ..)| n == named);
+    let found = if context == CTX_GENERAL { found.or_else(|| inputs().find(|(.., optional)| !optional)).or_else(|| inputs().next()) } else { found };
+    found.map(|(n, ..)| n.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_general_effect_may_name_its_input_itself() {
+        let clips = |names: &[(&str, bool)]| names.iter().map(|(n, optional)| (n.to_string(), Comps::Rgba, *optional)).collect::<Vec<_>>();
+        let own = clips(&[("Matte", true), ("SourceFrom", false), ("SourceTo", true), ("Output", false)]);
+        assert_eq!(input_clip(CTX_GENERAL, &own).as_deref(), Some("SourceFrom"));
+        assert_eq!(input_clip(CTX_GENERAL, &clips(&[("Output", false), ("A", false), ("Source", true)])).as_deref(), Some("Source"));
+        assert_eq!(input_clip(CTX_GENERAL, &clips(&[("Output", false), ("A", true)])).as_deref(), Some("A"));
+        assert_eq!(input_clip(CTX_GENERATOR, &clips(&[("Output", false), ("A", true)])), None);
+    }
 
     #[test]
     fn bundle_of_finds_the_bundle_folder_of_a_bundled_binary() {

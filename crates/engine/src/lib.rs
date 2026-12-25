@@ -1709,9 +1709,10 @@ impl Session {
 
     /// The revision of what the project renders: it moves with [`Session::revision`] except for a
     /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
-    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    /// cached for a sequence stay valid when the format is changed, undone or redone. It also moves
+    /// when plug-in effects arrive: pictures made before left them out.
     pub fn render_revision(&self) -> u64 {
-        self.revision.saturating_sub(self.display_only_revisions)
+        self.revision.saturating_sub(self.display_only_revisions).saturating_add(filmcraft_project::effect::plugin_effects_revision())
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -2043,6 +2044,8 @@ mod source_placement_tests;
 
 #[cfg(test)]
 mod frame_export_tests;
+#[cfg(test)]
+mod plugin_effect_tests;
 #[cfg(test)]
 mod wasm_clock_tests;
 
