@@ -21,8 +21,8 @@ use filmcraft_helper_host::client::{turn_id, with_turn_id};
 use filmcraft_helper_host::plugin::{
     EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, TransitionParams, TransitionSpan, plugins,
 };
-use filmcraft_project::effect::{PLUGIN_PREFIX, PluginEffect, register_plugin_effects};
-use filmcraft_project::{EffectDef, EffectInstance, EffectKind, ParamDef, ParamKind, ParamValue, Project, Sequence, TrackItem, Transition};
+use filmcraft_project::effect::{PLUGIN_PREFIX, PluginButton, PluginEffect, register_plugin_effects};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, EffectKind, ItemId, ParamDef, ParamKind, ParamValue, Project, Sequence, TrackItem, Transition};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -125,7 +125,23 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     let def = EffectDef { id, name: leak(&m.name), kind, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
     // a length no one could mean is as good as none
     let transition_frames = m.transition.as_ref().and_then(|t| t.frames).filter(|f| (1..=MAX_TRANSITION_FRAMES).contains(f));
-    PluginEffect { def, points, transition_frames }
+    let buttons = m.buttons.iter().map(|b| PluginButton {
+        id: leak(&b.id),
+        label: leak(&b.name),
+        group: (!b.group.is_empty()).then(|| leak(&b.group)),
+        at: m.params.iter().take(b.at).map(|p| rows(&p.kind)).sum(),
+    });
+    let buttons = buttons.collect();
+    PluginEffect { def, points, transition_frames, buttons }
+}
+
+/// How many definitions [`param_defs`] makes of a parameter.
+fn rows(kind: &PluginParamKind) -> usize {
+    match kind {
+        PluginParamKind::Layer | PluginParamKind::Hidden { .. } => 0,
+        PluginParamKind::Point3 { .. } => 2,
+        _ => 1,
+    }
 }
 
 /// The rows of a plug-in parameter. Layer inputs and hidden plug-in data have none.
@@ -230,6 +246,55 @@ fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64
         }
     }
     (flat, texts)
+}
+
+/// The inverse of [`flatten`] for what differs between `before` and `after`: the parameters to set and
+/// their values.
+fn changes(m: &PluginManifest, before: (&[f64], &[String]), after: (&[f64], &[String]), g: Grid) -> Vec<(String, ParamValue)> {
+    let mut out = Vec::new();
+    let (mut at, mut text) = (0, 0);
+    let unplace = |v: f64| (v - f64::from(g.pad)) / g.scale;
+    for p in &m.params {
+        if matches!(p.kind, PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. }) {
+            if let (Some(b), Some(a)) = (before.1.get(text), after.1.get(text))
+                && a != b
+            {
+                out.push((p.id.clone(), ParamValue::Text(a.clone())));
+            }
+            text += 1;
+            continue;
+        }
+        let slots = at..at + p.kind.width();
+        at = slots.end;
+        let (Some(b), Some(v)) = (before.0.get(slots.clone()), after.0.get(slots)) else { break };
+        if v == b || !v.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let point = || ParamValue::Vec2(Vec2::new(unplace(v[0]), unplace(v[1])));
+        let value = match &p.kind {
+            PluginParamKind::Slider { min, max, integer, .. } => {
+                let v = v[0].clamp(*min, *max);
+                ParamValue::Float(if *integer { v.round() } else { v })
+            }
+            PluginParamKind::Angle { .. } => ParamValue::Float(v[0]),
+            PluginParamKind::Checkbox { .. } => ParamValue::Bool(v[0] != 0.0),
+            PluginParamKind::Popup { options, .. } if v[0] >= 0.0 && (v[0] as usize) < options.len() => ParamValue::Choice(v[0] as u32),
+            PluginParamKind::Point { .. } => point(),
+            PluginParamKind::Point3 { .. } => {
+                if v[2] != b[2] {
+                    out.push((depth_id(&p.id), ParamValue::Float(v[2])));
+                }
+                if v[..2] == b[..2] {
+                    continue;
+                }
+                point()
+            }
+            PluginParamKind::Color { .. } => ParamValue::Color([0, 1, 2, 3].map(|i| v[i] as f32)),
+            _ => continue,
+        };
+        out.push((p.id.clone(), value));
+    }
+    out
 }
 
 /// Apply `f` to the straight colour of a premultiplied pixel.
@@ -404,10 +469,7 @@ fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPl
     if !(scale.is_finite() && scale > 0.0) {
         return Err("the layer has no usable size".into());
     }
-    // The same plug-in on the same clip keeps one native instance between frames.
-    let mut h = DefaultHasher::new();
-    (cx.env.map(|env| env.clip_key()), cx.clip_name, &e.effect).hash(&mut h);
-    let key = h.finish();
+    let key = instance_key(e, cx);
 
     let mut grid = Grid { pad: 0, scale, layer: [img.w as f64 / scale, img.h as f64 / scale] };
     let (mut flat, texts) = flatten(manifest, e, cx.t, grid);
@@ -422,6 +484,51 @@ fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPl
     plugin.render_v2(&mut frame, &params, cx.seconds, &Host { e, cx, manifest, grid, key })?;
     decode(img, grid.pad, width, &pixels);
     Ok(())
+}
+
+/// The same plug-in on the same clip keeps one native instance between frames.
+fn instance_key(e: &EffectInstance, cx: &FxCtx) -> u64 {
+    let mut h = DefaultHasher::new();
+    (cx.env.map(|env| env.clip_key()), cx.clip_name, &e.effect).hash(&mut h);
+    h.finish()
+}
+
+/// What pressing a plug-in's button did ([`press`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pressed {
+    /// The parameters the plug-in set, with their new values.
+    pub changed: Vec<(String, ParamValue)>,
+    /// What the plug-in tells the user.
+    pub message: Option<String>,
+}
+
+/// Press `button` of the plug-in effect at `effect` on `clip`, with the effect as it is at timeline
+/// `t` and the clip's full-size picture there as its input. Changes nothing itself. May take long.
+pub fn press(
+    project: &Project,
+    seq: ItemId,
+    clip: ClipId,
+    effect: usize,
+    button: &str,
+    t: Tick,
+    sources: &dyn crate::SourceProvider,
+) -> Result<Pressed, String> {
+    let seq = project.sequence(seq).ok_or("the sequence is gone")?;
+    let (_, item) = seq.find_item(clip).ok_or("the clip is gone")?;
+    let e = item.effects.get(effect).ok_or("the effect is gone")?;
+    let plugin = find(e).ok_or("the plug-in is not installed")?;
+    let manifest = plugin.manifest();
+    crate::with_effect_input(project, seq, item, effect, t, sources, |img, cx| {
+        let scale = f64::from(cx.px_scale);
+        let grid = Grid { pad: 0, scale, layer: [img.w as f64 / scale, img.h as f64 / scale] };
+        let (flat, texts) = flatten(manifest, e, cx.t, grid);
+        let (width, height, mut pixels) = encode(&img, 0);
+        let mut frame = PluginFrame { width, height, pixels: &mut pixels, scale, origin: [0.0; 2], layer_size: grid.layer };
+        let host = Host { e, cx, manifest, grid, key: instance_key(e, cx) };
+        let done = plugin.press(button, &mut frame, &PluginParams { manifest, flat: &flat, texts: &texts }, cx.seconds, &host)?;
+        Ok(Pressed { changed: changes(manifest, (&flat, &texts), (&done.flat, &done.texts), grid), message: done.message })
+    })
+    .ok_or("the clip has no picture here")?
 }
 
 /// A transition and where it is being rendered.

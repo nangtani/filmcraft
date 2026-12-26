@@ -13,7 +13,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
-use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParams};
+use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParams, Pressed};
 
 use crate::blocklist;
 use crate::frames::Exchange;
@@ -550,10 +550,19 @@ impl Helper {
         }
     }
 
-    /// Render one frame through the helper. Images live on a stack in the exchange file: the
+    /// Render one frame through the helper, or with `button` press that button with the frame as the
+    /// effect's input (`Some` is then what it did). Images live on a stack in the exchange file: the
     /// frame first, then whatever the helper asks for, freed again when the render ends (nested
     /// renders stack above).
-    fn render(&self, effect: &str, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), Failure> {
+    fn render(
+        &self,
+        effect: &str,
+        button: Option<&str>,
+        frame: &mut PluginFrame,
+        params: &PluginParams,
+        time: f64,
+        host: &dyn PluginHost,
+    ) -> Result<Option<Pressed>, Failure> {
         let _turn = self.take_turn().map_err(Failure::Refused)?;
         // The generation of the process this render runs on: taken inside `with_conn`, which
         // may start the process (after a crash or `stop`), so it is never that of a dead one.
@@ -567,7 +576,7 @@ impl Helper {
             }
             Ok((at, base, c.generation))
         })?;
-        let req = Request::Render(RenderRequest {
+        let render = RenderRequest {
             effect: effect.to_string(),
             instance: host.instance_key(),
             time,
@@ -587,8 +596,13 @@ impl Helper {
             frame_rate: host.frame_rate(),
             frame_range: host.frame_range(),
             transition: host.transition(),
-        });
-        let result = self.converse(req, frame, &at, host, started);
+        };
+        // an analysis may go through many frames before it answers
+        let (req, timeout) = match button {
+            Some(b) => (Request::Press { button: b.to_string(), render }, load_timeout()),
+            None => (Request::Render(render), render_timeout()),
+        };
+        let result = self.converse(req, timeout, frame, &at, host, started);
         // Free this render's images (if the same process is still running).
         if let Some(c) = lock(&self.conn).as_mut()
             && c.generation == started
@@ -598,12 +612,25 @@ impl Helper {
         result
     }
 
-    fn converse(&self, req: Request, frame: &mut PluginFrame, at: &ImageRef, host: &dyn PluginHost, started: u64) -> Result<(), Failure> {
+    fn converse(
+        &self,
+        req: Request,
+        timeout: Duration,
+        frame: &mut PluginFrame,
+        at: &ImageRef,
+        host: &dyn PluginHost,
+        started: u64,
+    ) -> Result<Option<Pressed>, Failure> {
+        let pressing = matches!(req, Request::Press { .. });
         let mut next = req;
         loop {
-            let reply = self.with_running(started, |c| c.call(&next, render_timeout()))?;
+            let reply = self.with_running(started, |c| c.call(&next, timeout))?;
             next = match reply {
-                Reply::Done => return self.with_running(started, |c| c.exchange.read_into(at, frame.pixels).map_err(Failure::Broken)),
+                Reply::Done if !pressing => {
+                    self.with_running(started, |c| c.exchange.read_into(at, frame.pixels).map_err(Failure::Broken))?;
+                    return Ok(None);
+                }
+                Reply::Pressed { flat, texts, message } if pressing => return Ok(Some(Pressed { flat, texts, message })),
                 Reply::Error { message } => return Err(Failure::Refused(message)),
                 // Host callbacks run without holding the process, so they may render through
                 // this helper again (on this thread: the turn is re-entered).
@@ -704,6 +731,20 @@ impl EffectPlugin for HelperEffect {
     }
 
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {
+        self.run(None, frame, params, time, host).map(|_| ())
+    }
+
+    fn press(&self, id: &str, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<Pressed, String> {
+        let pressed = self.run(Some(id), frame, params, time, host)?.ok_or("the helper did not press the button")?;
+        if pressed.flat.len() != params.flat.len() || pressed.texts.len() != params.texts.len() {
+            return Err("the helper answered with other parameters".into());
+        }
+        Ok(pressed)
+    }
+}
+
+impl HelperEffect {
+    fn run(&self, button: Option<&str>, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<Option<Pressed>, String> {
         let id = &self.manifest.id;
         if blocklist::is_blocked(id) {
             return Err(format!(
@@ -712,8 +753,8 @@ impl EffectPlugin for HelperEffect {
                 blocklist::CRASH_LIMIT
             ));
         }
-        match self.helper.render(id, frame, params, time, host) {
-            Ok(()) => Ok(()),
+        match self.helper.render(id, button, frame, params, time, host) {
+            Ok(done) => Ok(done),
             Err(Failure::Refused(e)) => Err(e),
             Err(Failure::Broken(e)) => {
                 blocklist::note_crash(id);

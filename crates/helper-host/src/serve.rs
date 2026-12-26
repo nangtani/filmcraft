@@ -13,7 +13,7 @@ use std::io::{BufRead, Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParams, TransitionSpan};
+use crate::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParams, Pressed, TransitionSpan};
 
 use crate::frames::Exchange;
 use crate::protocol::{ImageRef, MAX_LINE, PROTOCOL_VERSION, RemoteEffect, RenderRequest, Reply, Request, reply_line};
@@ -144,6 +144,10 @@ impl Server<'_> {
                 Ok(()) => self.send(&Reply::Done),
                 Err(message) => self.send(&Reply::Error { message }),
             },
+            Request::Press { button, render } => match self.press(&button, &render) {
+                Ok(Pressed { flat, texts, message }) => self.send(&Reply::Pressed { flat, texts, message }),
+                Err(message) => self.send(&Reply::Error { message }),
+            },
             Request::Destroy { instance } => {
                 self.provider.destroy(instance);
                 Ok(())
@@ -155,6 +159,21 @@ impl Server<'_> {
     }
 
     fn render(&mut self, r: &RenderRequest) -> Result<(), String> {
+        let ((), pixels) = self.run(r, |e, frame, params, host| e.render_v2(frame, params, r.time, host))?;
+        let exchange = self.exchange.as_mut().ok_or("no frame exchange file")?;
+        exchange.write(&r.frame, &pixels)
+    }
+
+    fn press(&mut self, button: &str, r: &RenderRequest) -> Result<Pressed, String> {
+        self.run(r, |e, frame, params, host| e.press(button, frame, params, r.time, host)).map(|(pressed, _)| pressed)
+    }
+
+    /// Run `f` on the effect, frame and values of `r`; returns its result and the frame.
+    fn run<R>(
+        &mut self,
+        r: &RenderRequest,
+        f: impl FnOnce(&dyn EffectPlugin, &mut PluginFrame, &PluginParams, &dyn PluginHost) -> Result<R, String>,
+    ) -> Result<(R, Vec<[f32; 4]>), String> {
         let e = self.effects.get(&r.effect).cloned().ok_or_else(|| format!("unknown effect `{}`", r.effect))?;
         if self.depth >= MAX_DEPTH {
             return Err("renders nested too deeply".into());
@@ -173,12 +192,10 @@ impl Server<'_> {
         self.depth += 1;
         let result = {
             let host = Callbacks { server: RefCell::new(&mut *self), req: r };
-            e.render_v2(&mut frame, &params, r.time, &host)
+            f(e.as_ref(), &mut frame, &params, &host)
         };
         self.depth = self.depth.saturating_sub(1);
-        result?;
-        let exchange = self.exchange.as_mut().ok_or("no frame exchange file")?;
-        exchange.write(&r.frame, &pixels)
+        Ok((result?, pixels))
     }
 
     /// Ask FilmCraft something during a render and wait for the answer, serving nested

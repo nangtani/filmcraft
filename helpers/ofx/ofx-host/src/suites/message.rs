@@ -433,9 +433,10 @@ fn post(handle: Handle, kind: *const c_char, format: *const c_char, persistent: 
             MSG_LOG => log::debug!("openfx plug-in: {text}"),
             _ => log::info!("openfx plug-in: {text}"),
         }
-        if (persistent || kind == MSG_ERROR || kind == MSG_FATAL)
-            // SAFETY: effect handle or null.
-            && let Some(e) = unsafe { EffectObj::from_handle(handle) }
+        // SAFETY: effect handle or null.
+        if let Some(e) = unsafe { EffectObj::from_handle(handle) }
+            // the user who pressed a button is there to read any message
+            && (persistent || kind == MSG_ERROR || kind == MSG_FATAL || kind != MSG_LOG && e.is_pressing())
         {
             e.set_message(text);
         }

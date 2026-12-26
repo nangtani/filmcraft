@@ -22,6 +22,7 @@ fn manifest(id: &str, params: Vec<PluginParam>) -> PluginManifest {
         description: String::new(),
         params,
         transition: None,
+        buttons: vec![],
     }
 }
 

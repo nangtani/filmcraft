@@ -278,12 +278,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The offline slate has video dimensions too: never analyse the placeholder as if it were the
     // clip's footage. A file that is merely missing or made offline is refused here.
-    let offline = project
-        .item(item.item)
-        .and_then(|i| i.as_media())
-        .is_some_and(|m| m.offline || matches!(&m.media, MediaRef::File { path } if !std::path::Path::new(path).exists()))
-        || s.media.offline_status(item.item).is_some();
-    if offline {
+    if media_offline(s, item.item) {
         return Err(bad("effects.stabilize", "the clip's media is offline: relink it before stabilizing"));
     }
     // The browser build has no worker thread to run the analysis off the UI call stack: refusing
@@ -415,6 +410,15 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
         out["cancel"] = json!("jobs.cancel");
     }
     Ok(out)
+}
+
+/// Whether the file of a project item is missing or was made offline.
+pub(crate) fn media_offline(s: &Session, item: ItemId) -> bool {
+    s.project
+        .item(item)
+        .and_then(|i| i.as_media())
+        .is_some_and(|m| m.offline || matches!(&m.media, MediaRef::File { path } if !std::path::Path::new(path).exists()))
+        || s.media.offline_status(item).is_some()
 }
 
 fn stop(s: &mut Session, p: &Value) -> Result<Value> {

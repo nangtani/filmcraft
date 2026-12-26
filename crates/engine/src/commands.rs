@@ -2424,6 +2424,7 @@ fn build() -> Vec<CommandSpec> {
                 j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             crate::stabilizer::cancel_job(s, id);
+            crate::plugin_buttons::cancel_job(s, id);
             Ok(Value::Null)
         }),
         // ================= Edit =================
@@ -4781,6 +4782,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::stabilizer::commands());
+    v.extend(crate::plugin_buttons::commands());
     #[cfg(not(target_arch = "wasm32"))]
     v.extend([
         CommandSpec {
@@ -4885,6 +4887,10 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
                 e.params.insert(id, prm);
             }
         }
+    }
+    // data a plug-in stored for itself, like what its buttons worked out, goes with a full reset
+    if only.is_none() && e.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX) {
+        e.params.retain(|id, _| id == filmcraft_project::effect::PLUGIN_NAME || d.param(id).is_some());
     }
     // any reset of Warp Stabilizer changes what was analysed: the flag goes off and the analysis
     // goes with it, so the button has to be pressed again
@@ -5549,6 +5555,10 @@ fn list_effects(p: &Value) -> Value {
                 "params": d.params.iter().map(|p| p.id).collect::<Vec<_>>(),
                 "badges": {"accelerated": d.accelerated, "float32": d.float32, "yuv": d.yuv},
             });
+            let buttons = filmcraft_project::effect::plugin_buttons(d.id);
+            if !buttons.is_empty() {
+                v["buttons"] = buttons.iter().map(|b| json!({"id": b.id, "label": b.label, "group": b.group})).collect();
+            }
             if detail {
                 v["paramInfo"] = Value::Array(d.params.iter().map(param_info).collect());
             }

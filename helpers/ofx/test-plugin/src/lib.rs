@@ -9,7 +9,8 @@
 //! * `org.filmcraft.test.Bridge`: general context (passes Source through) and transition context:
 //!   dissolves between the frame where the host's `Transition` is 0 and the one where it is 1, both
 //!   held still;
-//! * `org.filmcraft.test.AllParams`: declares every parameter type, passes the image through.
+//! * `org.filmcraft.test.AllParams`: declares every parameter type, passes the image through. Its
+//!   button sets one parameter of each kind from the picture, and says so.
 //!
 //! Float RGBA only. Rows are addressed through `OfxImagePropRowBytes` (which may be negative).
 
@@ -103,6 +104,9 @@ unsafe fn dispatch(k: usize, action: &[u8], effect: Effect, in_args: Props, out_
             b"OfxImageEffectActionDescribeInContext" => describe_in_context(k, effect, in_args),
             b"OfxImageEffectActionGetRegionOfDefinition" if k == BORDER => border_rod(effect, in_args, out_args),
             b"OfxImageEffectActionRender" => render(k, effect, in_args),
+            b"OfxActionInstanceChanged" if k == ALL_PARAMS && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("button") => {
+                press(effect, in_args)
+            }
             _ => REPLY_DEFAULT,
         }
     }
@@ -375,6 +379,32 @@ unsafe fn bridge(effect: Effect, time: f64, win: [i32; 4], out: &Img) -> Status 
                 out.set(x, y, std::array::from_fn(|i| a[i] + k * (b[i] - a[i])));
             }
         }
+    }
+    OK
+}
+
+/// The button: takes the colour at the picture's bottom left. Fails on a picture that is black there.
+unsafe fn press(effect: Effect, in_args: Props) -> Status {
+    let s = suites();
+    unsafe {
+        let time = s.get_dbl(in_args, c"OfxPropTime", 0).unwrap_or(0.0);
+        let Some(src) = Img::fetch(clip(effect, c"Source"), time) else { return FAILED };
+        let c = src.get(src.bounds[0], src.bounds[1]).map(f64::from);
+        if c[0] == 0.0 {
+            (s.message.message)(effect, c"OfxMessageError".as_ptr(), c"".as_ptr(), c"nothing to measure".as_ptr());
+            return FAILED;
+        }
+        let set = |name| param(effect, name);
+        (s.param.set_value)(set(c"double"), c[0]);
+        // read back as a render would: the plug-in must see what it just set
+        (s.param.set_value)(set(c"grouped"), double_param(effect, c"double", time) * 2.0);
+        (s.param.set_value)(set(c"int"), 7 as c_int);
+        (s.param.set_value)(set(c"bool"), 0 as c_int);
+        (s.param.set_value)(set(c"choice"), 2 as c_int);
+        (s.param.set_value)(set(c"rgba"), c[0], c[1], c[2], c[3]);
+        (s.param.set_value)(set(c"double2d"), 3.0f64, 1.0f64);
+        (s.param.set_value)(set(c"string"), c"pressed".as_ptr());
+        (s.message.message)(effect, c"OfxMessageMessage".as_ptr(), c"".as_ptr(), c"measured".as_ptr());
     }
     OK
 }

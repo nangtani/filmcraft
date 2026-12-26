@@ -3,8 +3,8 @@
 use craft::timeline::ui::RowEvent;
 use craft::timeline::ui::{NavigatorState, PropertyRowInfo, PropertyRowsOutput, RowKey, RowKind};
 use craft::ui::contract::CollectionEvent;
-use filmcraft_project::effect::missing_plugin;
-use filmcraft_project::{ClipId, EffectDef, EffectInstance, ParamValue, TrackItem, TrackKind};
+use filmcraft_project::effect::{PluginButton, missing_plugin, plugin_buttons};
+use filmcraft_project::{ClipId, EffectDef, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::json;
 use std::hash::{Hash, Hasher};
@@ -24,6 +24,8 @@ pub(crate) enum RowContent {
     ParamGroup { effect: usize, group: &'static str },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
+    /// A button of a plug-in effect.
+    PluginButton { effect: usize, button: &'static str },
     /// The mask creation tools for an effect.
     MaskTools { effect: usize },
     /// A mask's group row.
@@ -103,14 +105,15 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
         }
+        let entries = entries(def);
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
-        for pd in &def.params {
-            let Some(group) = pd.group else {
-                param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
+        for entry in &entries {
+            let Some(group) = entry.group() else {
+                entry_row(app, b, clip, it, idx, entry, mt);
                 continue;
             };
-            if !e.params.contains_key(pd.id) || !seen.insert(group) {
+            if matches!(entry, Entry::Param(pd) if !e.params.contains_key(pd.id)) || !seen.insert(group) {
                 continue;
             }
             let open = !app.ui.collapsed_fx.contains(&group_key(clip, idx, group));
@@ -118,19 +121,88 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.infos.push(
                 PropertyRowInfo::new(row_key(clip, &content), RowKind::group(open, None, None, false), crate::i18n::t(group).to_owned())
                     .depth(1)
-                    .automation_key(format!("effectControls.{}.group.{}", e.effect, pd.id)),
+                    .automation_key(format!("effectControls.{}.group.{}", e.effect, entry.id())),
             );
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
             if open {
-                for member in def.params.iter().filter(|p| p.group == Some(group)) {
-                    param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd: member }, mt);
+                for member in entries.iter().filter(|p| p.group() == Some(group)) {
+                    entry_row(app, b, clip, it, idx, member, mt);
                 }
             }
         }
         if crate::panels::masks::maskable(e) {
             crate::panels::masks::mask_rows(app, b, clip, it, idx, e, mt);
         }
+    }
+}
+
+/// What an effect's rows are made from, in order.
+enum Entry {
+    Param(&'static ParamDef),
+    Button(&'static PluginButton),
+}
+
+impl Entry {
+    fn group(&self) -> Option<&'static str> {
+        match self {
+            Entry::Param(p) => p.group,
+            Entry::Button(b) => b.group,
+        }
+    }
+    fn id(&self) -> &'static str {
+        match self {
+            Entry::Param(p) => p.id,
+            Entry::Button(b) => b.id,
+        }
+    }
+}
+
+/// An effect's parameters with the buttons of its plug-in between them.
+fn entries(def: &'static EffectDef) -> Vec<Entry> {
+    let mut buttons = plugin_buttons(def.id).iter().peekable();
+    let mut out = Vec::with_capacity(def.params.len());
+    for (i, p) in def.params.iter().enumerate() {
+        while let Some(b) = buttons.next_if(|b| b.at <= i) {
+            out.push(Entry::Button(b));
+        }
+        out.push(Entry::Param(p));
+    }
+    out.extend(buttons.map(Entry::Button));
+    out
+}
+
+fn entry_row(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipId, it: &TrackItem, idx: usize, entry: &Entry, mt: Tick) {
+    let e = &it.effects[idx];
+    match entry {
+        Entry::Param(pd) => param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt),
+        Entry::Button(button) => {
+            let content = RowContent::PluginButton { effect: idx, button: button.id };
+            let depth = if button.group.is_some() { 2 } else { 1 };
+            // the button itself carries the name
+            b.infos.push(PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, "").depth(depth));
+            b.content.push(content);
+            b.lanes.push(LaneKeys::default());
+        }
+    }
+}
+
+/// Shows the button `id` of a plug-in effect. It can't be pressed while one of the effect is at work.
+pub(crate) fn plugin_button(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, idx: usize, effect: &str, id: &str) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::{Props as _, Show as _};
+
+    let Some(button) = plugin_buttons(effect).iter().find(|b| b.id == id) else { return };
+    let running = filmcraft_engine::plugin_buttons::running(&app.session, clip, idx);
+    let name = crate::i18n::t(button.label);
+    let label = if running == Some(button.id) { tlf!("{name} (running…)", name = name) } else { name.to_owned() };
+    // the small size fits the row
+    let shown =
+        Button::new(label).size(craft::theme::ControlSize::Sm).enabled(running.is_none()).automation_key(format!("effectControls.{effect}.{id}")).show(ui);
+    if shown.clicked()
+        && let Err(err) = app.session.execute("effects.pressButton", json!({"clip": clip.0, "effect": idx, "button": id}))
+    {
+        app.ui.status = err.to_string();
     }
 }
 
@@ -484,6 +556,36 @@ mod tests {
         assert_eq!(rows.infos[0].label.as_str(), "Example Glow (not installed)");
         app.session.execute("effects.remove", json!({"clip": clip.0, "index": 0})).unwrap();
         assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects.is_empty());
+    }
+
+    #[test]
+    fn a_plugins_buttons_sit_between_its_parameters() {
+        use filmcraft_project::effect::{PluginEffect, find_effect, register_plugin_effects};
+        let param = |id, group| ParamDef { id, label: id, group, ..find_effect("gaussian_blur").unwrap().params[0].clone() };
+        let button = |id, group, at| PluginButton { id, label: id, group, at };
+        let def = EffectDef {
+            id: "plugin:org.example.buttons",
+            name: "Buttons",
+            params: vec![param("a", None), param("b", Some("One")), param("c", Some("One"))],
+            ..find_effect("invert").unwrap().clone()
+        };
+        // the second group holds nothing but a button
+        let buttons = vec![button("first", None, 0), button("mid", Some("One"), 2), button("only", Some("Two"), 3)];
+        register_plugin_effects(vec![PluginEffect { def, points: Vec::new(), transition_frames: None, buttons }]);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        item.effects = vec![find_effect("plugin:org.example.buttons").unwrap().instance()];
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let mut rows = RowsBuild::default();
+        effect_rows(&mut app, &mut rows, item.id, &item, Tick::ZERO);
+        let names = |r: &RowContent| match *r {
+            RowContent::Param { param, .. } => Some(param),
+            RowContent::PluginButton { button, .. } => Some(button),
+            RowContent::ParamGroup { group, .. } => Some(group),
+            _ => None,
+        };
+        assert_eq!(rows.content.iter().filter_map(names).collect::<Vec<_>>(), ["first", "a", "One", "b", "mid", "c", "Two", "only"]);
     }
 
     #[test]

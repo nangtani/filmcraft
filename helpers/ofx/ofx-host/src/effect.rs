@@ -22,7 +22,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginManifest, PluginParams};
+use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginManifest, PluginParams, Pressed};
 
 use crate::clips::{ClipImage, Comps};
 use crate::ffi::*;
@@ -231,6 +231,53 @@ impl OfxEffect {
         result.map_err(|e| if msg.is_empty() { e } else { format!("{e}: {msg}") })
     }
 
+    /// Press the push button `button` with `frame` as the effect's input.
+    fn press_impl(&self, button: &str, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<Pressed, String> {
+        if !self.manifest.buttons.iter().any(|b| b.id == button) {
+            return Err(format!("the plug-in has no button `{button}`"));
+        }
+        let fps = Some(host.frame_rate()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0).clamp(1.0, 1000.0);
+        let (w, h) = (frame.width as i32, frame.height as i32);
+        if w <= 0 || h <= 0 || frame.pixels.len() != (w as usize) * (h as usize) {
+            return Err("the frame buffer does not match its size".into());
+        }
+        let scale = if frame.scale.is_finite() && frame.scale > 0.0 { frame.scale } else { 1.0 };
+        let geom = Geometry { scale, layer: frame.layer_size, origin: frame.origin, w, h, pad: 0 };
+
+        let _serial = self.serialise();
+        let key = host.instance_key();
+        let inst = self.checkout(key)?;
+        inst.apply_values(&self.bindings.decode(params.flat, params.texts, &geom.coord()));
+        let (rect, depth) = (geom.src_rect(), inst.prefs.depth);
+        let has_input = self.cfg.clips.iter().any(|c| c.role == ClipRole::Input);
+        let src_now = has_input.then(|| {
+            Arc::new(ClipImage::from_rows(frame.pixels, w as usize, (0, 0, w as usize, h as usize), rect, rect, depth, self.input_comps(&inst.prefs)))
+        });
+        let ctx = Arc::new(RenderCtx::new(
+            self.cfg.clone(),
+            geom,
+            fps,
+            time,
+            Some(HostPtr::new(host)),
+            self.bindings.clone(),
+            self.bindings.layer_ids(params.flat),
+            depth,
+            inst.prefs.comps.clone(),
+            src_now,
+        ));
+        inst.begin(&ctx);
+        let result = inst.press(button, time * fps, scale);
+        inst.end();
+        self.checkin(key, inst);
+
+        let (edited, message) = result?;
+        let (mut flat, mut texts) = (params.flat.to_vec(), params.texts.to_vec());
+        for (name, values) in &edited {
+            self.bindings.encode(name, values, &mut flat, &mut texts, &geom.coord());
+        }
+        Ok(Pressed { flat, texts, message: Some(message).filter(|m| !m.trim().is_empty()) })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run(
         &self,
@@ -359,5 +406,9 @@ impl EffectPlugin for OfxEffect {
 
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {
         self.render_impl(frame, params, time, Some(host))
+    }
+
+    fn press(&self, id: &str, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<Pressed, String> {
+        self.press_impl(id, frame, params, time, host)
     }
 }

@@ -108,6 +108,10 @@ pub enum Request {
     /// Render → callbacks ([`Reply::InputAt`], ...) answered with [`Request::Image`] /
     /// [`Request::Params`], then [`Reply::Done`] or [`Reply::Error`].
     Render(RenderRequest),
+    /// Press a button ([`PluginManifest::buttons`]) of an effect whose input is the request's frame →
+    /// callbacks as in a render, then [`Reply::Pressed`] or [`Reply::Error`]. Only sent to helpers
+    /// that list buttons.
+    Press { button: String, render: RenderRequest },
     /// The answer to [`Reply::InputAt`] / [`Reply::LayerInput`]: the image, or `None`.
     Image { image: Option<ImageRef> },
     /// The answer to [`Reply::ParamsAt`]: flattened values and texts, or `None`.
@@ -167,6 +171,15 @@ pub enum Reply {
     },
     /// The render finished; the result is in the request's frame.
     Done,
+    /// The button was pressed: the parameter values afterwards and what to tell the user
+    /// ([`crate::plugin::Pressed`]).
+    Pressed {
+        flat: Vec<f64>,
+        #[serde(default)]
+        texts: Vec<String>,
+        #[serde(default)]
+        message: Option<String>,
+    },
     /// The request failed (the helper keeps running).
     Error {
         message: String,

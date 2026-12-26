@@ -70,6 +70,7 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
         description: String::new(),
         params: vec![slider("amount", 0.5), at],
         transition: None,
+        buttons: vec![],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(Fake(manifest))).unwrap();
     assert!(register() >= 1);
@@ -94,6 +95,112 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
     e.params.get_mut("amount").unwrap().value = ParamValue::Float(1.0);
     crate::effects::apply(&mut img, &e, &context(0.5));
     assert_eq!(failing(&e.effect), None, "it works again");
+}
+
+/// Its button `go` sets one parameter of each kind from the picture; `fail` fails.
+struct FakeButton(PluginManifest);
+
+impl EffectPlugin for FakeButton {
+    fn manifest(&self) -> &PluginManifest {
+        &self.0
+    }
+    fn render(&self, _: &mut PluginFrame, _: &PluginParams, _: f64) -> Result<(), String> {
+        Ok(())
+    }
+    fn press(
+        &self,
+        id: &str,
+        frame: &mut PluginFrame,
+        params: &PluginParams,
+        time: f64,
+        host: &dyn PluginHost,
+    ) -> Result<filmcraft_helper_host::plugin::Pressed, String> {
+        if id != "go" {
+            return Err("no luck".into());
+        }
+        let earlier = host.input_at(time - 1.0 / host.frame_rate()).ok_or("no earlier frame")?;
+        assert_eq!((earlier.width, earlier.height), (frame.width, frame.height));
+        let mut flat = params.flat.to_vec();
+        // amount, count, on, mode, at, spot, untouched, tint, layer
+        flat[0] = f64::from(frame.pixels[0][0]);
+        flat[1] = 3.0;
+        flat[2] = 0.0;
+        flat[3] = 1.0;
+        flat[4..6].copy_from_slice(&[4.0 * frame.scale, 2.0 * frame.scale]);
+        flat[8] = 9.0;
+        flat[10..14].copy_from_slice(&[0.25, 0.5, 0.75, 1.0]);
+        Ok(filmcraft_helper_host::plugin::Pressed { flat, texts: vec![params.texts[0].clone(), "data".into()], message: Some("done".into()) })
+    }
+}
+
+#[test]
+fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
+    let _list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    let param = |id: &str, kind| PluginParam { id: id.into(), name: id.into(), group: String::new(), kind };
+    let mut count = slider("count", 1.0);
+    count.kind = PluginParamKind::Slider { default: 1.0, min: 0.0, max: 10.0, slider_min: None, slider_max: None, decimals: 0, integer: true };
+    let button = |id: &str, at| filmcraft_helper_host::plugin::PluginButton { id: id.into(), name: id.to_uppercase(), group: String::new(), at };
+    let manifest = PluginManifest {
+        api: 2,
+        id: "org.test.button".into(),
+        name: "Test Button".into(),
+        category: "Test".into(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        params: vec![
+            slider("amount", 0.5),
+            count,
+            param("on", PluginParamKind::Checkbox { default: true }),
+            param("mode", PluginParamKind::Popup { options: vec!["a".into(), "b".into()], default: 0 }),
+            param("at", PluginParamKind::Point { default: [0.5, 0.5] }),
+            param("spot", PluginParamKind::Point3 { default: [1.0, 2.0, 3.0] }),
+            slider("untouched", 1.0 / 3.0),
+            param("tint", PluginParamKind::Color { default: [1.0; 4] }),
+            param("layer", PluginParamKind::Layer),
+            param("words", PluginParamKind::Text { default: "as it was".into() }),
+            param("state", PluginParamKind::Hidden { default: String::new() }),
+        ],
+        transition: None,
+        // after the 3D point (two rows here), and after everything, two of which have no row
+        buttons: vec![button("go", 6), button("fail", 11)],
+    };
+    filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeButton(manifest))).unwrap();
+    register();
+    let id = "plugin:org.test.button";
+    let def = filmcraft_project::find_effect(id).unwrap();
+    let buttons = filmcraft_project::effect::plugin_buttons(id);
+    assert_eq!(buttons.iter().map(|b| (b.id, b.label, b.at)).collect::<Vec<_>>(), [("go", "GO", 7), ("fail", "FAIL", 10)]);
+    assert_eq!((def.params[6].id, def.params.len()), ("spot__z", 10));
+
+    let (mut p, seq, map) = crate::tests::two_ramps();
+    let t = filmcraft_time::FrameRate::FPS_24.tick_of(10);
+    let clip = p.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    let go = |p: &Project, i: usize, button: &str| press(p, seq, clip, i, button, t, &map);
+    let place = |p: &mut Project, effects: Vec<EffectInstance>| p.sequence_mut(seq).unwrap().video_tracks[0].items[0].effects = effects;
+    place(&mut p, vec![def.instance()]);
+    let plain = go(&p, 0, "go").unwrap();
+    assert_eq!(plain.message.as_deref(), Some("done"));
+    let ids: Vec<&str> = plain.changed.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["amount", "count", "on", "mode", "at", "spot__z", "tint", "state"]);
+    let got = |r: &Pressed, id: &str| r.changed.iter().find(|(i, _)| i == id).unwrap().1.clone();
+    assert_eq!(got(&plain, "count"), ParamValue::Float(3.0));
+    assert_eq!(got(&plain, "on"), ParamValue::Bool(false));
+    assert_eq!(got(&plain, "mode"), ParamValue::Choice(1));
+    assert_eq!(got(&plain, "at"), ParamValue::Vec2(Vec2::new(4.0, 2.0)));
+    assert_eq!(got(&plain, "spot__z"), ParamValue::Float(9.0));
+    assert_eq!(got(&plain, "tint"), ParamValue::Color([0.25, 0.5, 0.75, 1.0]));
+    assert_eq!(got(&plain, "state"), ParamValue::Text("data".into()));
+
+    // an effect before it is part of its input, one after it is not
+    let invert = filmcraft_project::find_effect("invert").unwrap().instance();
+    place(&mut p, vec![invert.clone(), def.instance()]);
+    assert_ne!(got(&go(&p, 1, "go").unwrap(), "amount"), got(&plain, "amount"));
+    place(&mut p, vec![def.instance(), invert]);
+    assert_eq!(got(&go(&p, 0, "go").unwrap(), "amount"), got(&plain, "amount"));
+
+    assert_eq!(go(&p, 0, "fail"), Err("no luck".into()));
+    assert_eq!(failures(id), None, "a button that fails is not a failed render");
 }
 
 #[test]
@@ -179,6 +286,7 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
         description: String::new(),
         params: vec![slot("SourceTo", PluginParamKind::Layer), slider("amount", 1.0), progress],
         transition: Some(TransitionParams { to: "SourceTo".into(), progress: "Transition".into(), frames: None }),
+        buttons: vec![],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeBridge(manifest))).unwrap();
     register();

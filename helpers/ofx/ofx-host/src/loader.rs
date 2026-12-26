@@ -453,6 +453,8 @@ fn describe_in_context(
         author: String::new(),
         description: desc.props.str(P_PLUGIN_DESCRIPTION).unwrap_or_default(),
         params: mapped.params,
+        // a transition's settings are not shown with buttons
+        buttons: if transition.is_some() { Vec::new() } else { mapped.buttons },
         transition,
     };
     let source = bin.to_string_lossy().into_owned();

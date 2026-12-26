@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use filmcraft_helper_host::plugin::{PluginHost, PluginImage, TransitionSpan};
@@ -21,6 +21,9 @@ use crate::clips::{ClipImage, ClipObj, Comps, Depth};
 use crate::ffi::*;
 use crate::params::{Bindings, CoordCtx, ParamObj, ParamSet};
 use crate::props::{PVal, PropSet};
+
+/// Parameters a button set, by OFX name, with their new values.
+pub type Edited = Vec<(String, Vec<PVal>)>;
 
 /// The marker at the start of every [`EffectObj`].
 pub const EFFECT_MAGIC: u32 = 0x4F46_5845; // "OFXE"
@@ -133,6 +136,8 @@ pub struct EffectObj {
     pub render: Mutex<Option<Arc<RenderCtx>>>,
     /// The last persistent / error message the plug-in posted.
     pub message: Mutex<String>,
+    /// One of its buttons is being pressed: the plug-in may set values and talk to the user.
+    pub pressing: AtomicBool,
 }
 
 unsafe impl Send for EffectObj {}
@@ -148,6 +153,7 @@ impl EffectObj {
             is_instance: false,
             render: Mutex::new(None),
             message: Mutex::new(String::new()),
+            pressing: AtomicBool::new(false),
         });
         o.props.put_str(P_TYPE, TYPE_IMAGE_EFFECT);
         o
@@ -205,6 +211,10 @@ impl EffectObj {
     pub fn param(&self, name: &str) -> Option<&ParamObj> {
         // The boxes live as long as `self`.
         self.params.find(name).and_then(|p| unsafe { p.as_ref() })
+    }
+
+    pub fn is_pressing(&self) -> bool {
+        self.pressing.load(Ordering::Acquire)
     }
 
     pub fn set_message(&self, m: &str) {
@@ -559,6 +569,7 @@ impl Instance {
             is_instance: true,
             render: Mutex::new(None),
             message: Mutex::new(String::new()),
+            pressing: AtomicBool::new(false),
         });
         let owner: *const EffectObj = &*obj;
         desc.params.instantiate_into(&obj.params, owner);
@@ -683,17 +694,43 @@ impl Instance {
         changed
     }
 
+    /// Press the push button `name` at `time` ([`Instance::begin`] comes first). The parameters the
+    /// plug-in set while handling it, with their new values, and what it told the user.
+    pub fn press(&self, name: &str, time: f64, scale: f64) -> Result<(Edited, String), String> {
+        // SAFETY: the boxes live as long as the instance.
+        let params = || self.obj.params.all().into_iter().filter_map(|p| unsafe { p.as_ref() });
+        params().for_each(|p| p.edited.store(false, Ordering::Release));
+        self.obj.set_message("");
+        self.obj.pressing.store(true, Ordering::Release);
+        let status = self.changed(name, time, scale);
+        self.obj.pressing.store(false, Ordering::Release);
+        let message = self.obj.message();
+        // the message belongs to this press, not to a render that fails later
+        self.obj.set_message("");
+        let edited = params().filter(|p| p.edited.swap(false, Ordering::AcqRel)).map(|p| (p.name.clone(), p.values())).collect();
+        match status {
+            K_STAT_OK | K_STAT_REPLY_DEFAULT => Ok((edited, message)),
+            s if message.is_empty() => Err(format!("the plug-in could not do it (OFX status {s})")),
+            _ => Err(message),
+        }
+    }
+
     /// `kOfxActionInstanceChanged` for one parameter.
     pub fn instance_changed(&self, name: &str, time: f64) {
+        self.changed(name, time, 1.0);
+    }
+
+    fn changed(&self, name: &str, time: f64, scale: f64) -> OfxStatus {
         let inp = PropSet::new();
         inp.put_str(P_TYPE, TYPE_PARAMETER);
         inp.put_str(P_NAME, name);
         inp.put_str(P_CHANGE_REASON, CHANGE_USER_EDITED);
         inp.put_double(P_TIME, time);
-        inp.put_doubles(IE_RENDER_SCALE, &[1.0, 1.0]);
+        inp.put_doubles(IE_RENDER_SCALE, &[scale, scale]);
         self.entry.call(ACT_BEGIN_INSTANCE_CHANGED, self.handle(), Some(&inp), None);
-        self.entry.call(ACT_INSTANCE_CHANGED, self.handle(), Some(&inp), None);
+        let status = self.entry.call(ACT_INSTANCE_CHANGED, self.handle(), Some(&inp), None);
         self.entry.call(ACT_END_INSTANCE_CHANGED, self.handle(), Some(&inp), None);
+        status
     }
 
     /// `GetRegionOfDefinition`: the canonical RoD, or `None` for "use the default".

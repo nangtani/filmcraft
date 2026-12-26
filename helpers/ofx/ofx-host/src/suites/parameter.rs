@@ -15,6 +15,7 @@
 //! evaluated value at a time.
 
 use std::ffi::{c_char, c_int, c_void};
+use std::sync::atomic::Ordering;
 
 use crate::ffi::*;
 use crate::instance::{EffectObj, RenderCtx};
@@ -135,6 +136,8 @@ fn get_value_at_time(h: Handle, mut va: VarArgs) -> OfxStatus {
     let ctx = unsafe { p.owner.as_ref() }.and_then(EffectObj::current_render);
     if let Some(ctx) = ctx
         && ctx.has_host()
+        // what a button just set is not in the project yet
+        && !p.edited.load(Ordering::Acquire)
         && let Some(map) = ctx.params_at(time)
         && let Some(vals) = map.get(&p.name)
     {
@@ -280,29 +283,29 @@ fn read_new_value(kind: PKind, va: &mut VarArgs) -> Option<Vec<PVal>> {
     })
 }
 
+/// Store a value the plug-in sets. Set by a button, it goes back to the project.
+fn store_new_value(p: &ParamObj, va: &mut VarArgs) -> OfxStatus {
+    let Some(v) = read_new_value(p.kind, va) else { return K_STAT_ERR_UNSUPPORTED };
+    p.set_values(v);
+    // SAFETY: the owner outlives its parameters.
+    if unsafe { p.owner.as_ref() }.is_some_and(EffectObj::is_pressing) {
+        p.edited.store(true, Ordering::Release);
+    }
+    K_STAT_OK
+}
+
 fn set_value(h: Handle, mut va: VarArgs) -> OfxStatus {
     // SAFETY: handle from the plug-in.
     let Some(p) = (unsafe { ParamObj::from_handle(h) }) else { return K_STAT_ERR_BAD_HANDLE };
-    match read_new_value(p.kind, &mut va) {
-        Some(v) => {
-            p.set_values(v);
-            K_STAT_OK
-        }
-        None => K_STAT_ERR_UNSUPPORTED,
-    }
+    store_new_value(p, &mut va)
 }
 
 fn set_value_at_time(h: Handle, mut va: VarArgs) -> OfxStatus {
     // SAFETY: handle from the plug-in.
     let Some(p) = (unsafe { ParamObj::from_handle(h) }) else { return K_STAT_ERR_BAD_HANDLE };
+    // a value for one time stands for all times: keyframes can't be passed back
     let _time = va.next_f64();
-    match read_new_value(p.kind, &mut va) {
-        Some(v) => {
-            p.set_values(v);
-            K_STAT_OK
-        }
-        None => K_STAT_ERR_UNSUPPORTED,
-    }
+    store_new_value(p, &mut va)
 }
 
 /// Declare a variadic suite function as the fixed-slot function the C caller's arguments land

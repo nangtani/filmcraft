@@ -19,9 +19,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, PoisonError};
 
-use filmcraft_helper_host::plugin::{PluginParam, PluginParamKind};
+use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind};
 
 use crate::ffi::*;
 use crate::instance::EffectObj;
@@ -116,6 +117,8 @@ pub struct ParamObj {
     pub name: String,
     pub props: PropSet,
     pub value: Mutex<Vec<PVal>>,
+    /// The plug-in set it while one of its buttons was being pressed.
+    pub edited: AtomicBool,
     /// The effect (descriptor or instance) this parameter belongs to.
     pub owner: *const EffectObj,
 }
@@ -179,7 +182,7 @@ impl ParamSet {
         let props = PropSet::new();
         init_props(kind, name, &props, instance);
         let value = Mutex::new(initial_value(kind, &props));
-        let p = Box::new(ParamObj { magic: PARAM_MAGIC, kind, name: name.to_string(), props, value, owner });
+        let p = Box::new(ParamObj { magic: PARAM_MAGIC, kind, name: name.to_string(), props, value, edited: AtomicBool::new(false), owner });
         let ptr: *const ParamObj = &*p;
         items.push(p);
         Ok(ptr)
@@ -210,7 +213,7 @@ impl ParamSet {
             let props = p.props.clone();
             props.put_str(P_TYPE, TYPE_PARAMETER_INSTANCE);
             let value = Mutex::new(initial_value(p.kind, &props));
-            out.push(Box::new(ParamObj { magic: PARAM_MAGIC, kind: p.kind, name: p.name.clone(), props, value, owner }));
+            out.push(Box::new(ParamObj { magic: PARAM_MAGIC, kind: p.kind, name: p.name.clone(), props, value, edited: AtomicBool::new(false), owner }));
         }
     }
 }
@@ -403,6 +406,47 @@ impl Bindings {
         out
     }
 
+    /// The inverse of [`Bindings::decode`] for one parameter: put its values `v` in `flat` or `texts`.
+    /// What has no equivalent (a value that isn't finite, an unknown string choice) is left out.
+    pub fn encode(&self, name: &str, v: &[PVal], flat: &mut [f64], texts: &mut [String], cc: &CoordCtx) {
+        let Some(b) = self.items.iter().find(|b| b.name == name) else { return };
+        let scale = if cc.scale > 0.0 { cc.scale } else { 1.0 };
+        let mut put = |at: usize, v: f64| {
+            if let Some(slot) = flat.get_mut(at)
+                && v.is_finite()
+            {
+                *slot = v;
+            }
+        };
+        match b.src {
+            Src::Text { at } => {
+                if let (Some(slot), Some(s)) = (texts.get_mut(at), v.first().and_then(as_string)) {
+                    *slot = s;
+                }
+            }
+            Src::Pos { at, with_z, flip } => {
+                let d = |i: usize| v.get(i).and_then(as_double).unwrap_or(f64::NAN);
+                let y = if flip { cc.layer_h - d(1) } else { d(1) };
+                put(at, d(0) * scale + cc.origin[0]);
+                put(at + 1, y * scale + cc.origin[1]);
+                if with_z {
+                    put(at + 2, d(2));
+                }
+            }
+            Src::Flat { at, .. } if b.kind == PKind::StrChoice => {
+                let text = v.first().and_then(as_string);
+                if let Some(i) = b.choices.iter().position(|c| Some(c) == text.as_ref()) {
+                    put(at, i as f64);
+                }
+            }
+            Src::Flat { at, n } => {
+                for (i, v) in v.iter().take(n).enumerate() {
+                    put(at + i, as_double(v).unwrap_or(f64::NAN));
+                }
+            }
+        }
+    }
+
     /// Layer ids per clip name (`None` when unset).
     pub fn layer_ids(&self, flat: &[f64]) -> HashMap<String, Option<u64>> {
         self.layers
@@ -418,6 +462,8 @@ impl Bindings {
 /// The result of [`map_params`].
 pub struct Mapped {
     pub params: Vec<PluginParam>,
+    /// The push buttons the user sees.
+    pub buttons: Vec<PluginButton>,
     pub bindings: Bindings,
 }
 
@@ -552,6 +598,7 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
 
     let mut used: HashSet<String> = HashSet::new();
     let mut params: Vec<PluginParam> = Vec::new();
+    let mut buttons: Vec<PluginButton> = Vec::new();
     let mut bindings = Bindings::default();
     let mut flat = 0usize;
     let mut texts = 0usize;
@@ -570,6 +617,10 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
     };
 
     for p in order {
+        if p.kind == PKind::Push && !p.props.flag(PP_SECRET, false) {
+            // its own name: pressing it needs that
+            buttons.push(PluginButton { id: p.name.clone(), name: label_of(p), group: group_path(p, &by_name, &page_of), at: params.len() });
+        }
         if !p.kind.has_value() {
             continue;
         }
@@ -703,7 +754,7 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
             PKind::Bytes | PKind::Group | PKind::Page | PKind::Push => {}
         }
     }
-    Mapped { params, bindings }
+    Mapped { params, buttons, bindings }
 }
 
 /// How many `f64`s the manifest kinds flatten to (mirrors `PluginParamKind::width`).

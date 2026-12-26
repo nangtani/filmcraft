@@ -42,6 +42,20 @@ no property for that, so FilmCraft reads its own, `org.filmcraft.PreferredTransi
 with the length in frames, set on the effect descriptor in the describe action. Other hosts ignore it.
 The user can still change the length afterwards.
 
+## Buttons
+
+A plug-in's push buttons are shown in Effect Controls where the plug-in puts them. Pressing one sends
+the plug-in `kOfxActionInstanceChanged` with the clip's full-size picture at the playhead. FilmCraft then
+saves the parameters it set as one undo step, and shows its message if it has one. This runs in the
+background, and Cancel in the Progress panel drops the result. If the effect's settings change before it
+is done, the result is dropped too. The command is `effects.pressButton`; `effects.list` names the buttons.
+
+- A parameter that is animated gets a keyframe at the playhead. Keyframes the plug-in sets itself (a
+  tracker) are not kept: the last value it sets counts.
+- Values set on hidden number parameters are lost, as those are not saved. Hidden text is.
+- A transition's buttons are not shown.
+- Buttons that open the plug-in's own window or ask a question can't: a question is answered with yes.
+
 ## Limits
 
 - Filters and transitions only: no generators or retimers. A plug-in's extra layer inputs are empty.
@@ -50,7 +64,7 @@ The user can still change the length afterwards.
 - What a plug-in draws outside the clip's own picture (a glow past its edge) is cut off.
 
 - CPU rendering only: no GPU or OpenGL, and no on-screen controls.
-- Push buttons and values a plug-in sets itself are not passed back.
+- Values a plug-in sets by itself, not from a button, are not passed back.
 - It is not a security sandbox: a plug-in has the user's own rights.
 
 ## Build and test

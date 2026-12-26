@@ -18,8 +18,8 @@ pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS
 
 mod plugin;
 pub use plugin::{
-    PLUGIN_NAME, PLUGIN_PREFIX, PluginEffect, all_effect_defs, effect_label, missing_plugin, plugin_effect_defs, plugin_effects_revision,
-    preferred_transition_frames, register_plugin_effects,
+    PLUGIN_NAME, PLUGIN_PREFIX, PluginButton, PluginEffect, all_effect_defs, effect_label, missing_plugin, plugin_buttons, plugin_effect_defs,
+    plugin_effects_revision, preferred_transition_frames, register_plugin_effects,
 };
 
 mod vfx;

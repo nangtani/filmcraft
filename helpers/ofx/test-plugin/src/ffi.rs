@@ -69,7 +69,14 @@ pub struct ParameterSuite {
     _get_property_set: *const c_void,
     _get_value: *const c_void,
     pub get_value_at_time: unsafe extern "C" fn(Param, c_double, ...) -> Status,
-    _rest: [*const c_void; 12],
+    _get_derivative_and_integral: [*const c_void; 2],
+    pub set_value: unsafe extern "C" fn(Param, ...) -> Status,
+    _rest: [*const c_void; 9],
+}
+
+#[repr(C)]
+pub struct MessageSuite {
+    pub message: unsafe extern "C" fn(Effect, *const c_char, *const c_char, *const c_char, ...) -> Status,
 }
 
 #[repr(C)]
@@ -90,6 +97,7 @@ pub struct Suites {
     pub prop: &'static PropertySuite,
     pub param: &'static ParameterSuite,
     pub fx: &'static ImageEffectSuite,
+    pub message: &'static MessageSuite,
 }
 
 impl Suites {
@@ -103,6 +111,7 @@ impl Suites {
                 prop: (get(c"OfxPropertySuite") as *const PropertySuite).as_ref()?,
                 param: (get(c"OfxParameterSuite") as *const ParameterSuite).as_ref()?,
                 fx: (get(c"OfxImageEffectSuite") as *const ImageEffectSuite).as_ref()?,
+                message: (get(c"OfxMessageSuite") as *const MessageSuite).as_ref()?,
             })
         }
     }

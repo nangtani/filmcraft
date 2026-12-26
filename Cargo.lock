@@ -4327,6 +4327,7 @@ dependencies = [
  "filmcraft-format",
  "filmcraft-frame",
  "filmcraft-geom",
+ "filmcraft-helper-host",
  "filmcraft-interchange",
  "filmcraft-isobmff",
  "filmcraft-matroska",

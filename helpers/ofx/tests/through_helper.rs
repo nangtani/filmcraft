@@ -7,7 +7,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, TransitionSpan, plugin};
+use filmcraft_helper_host::plugin::{
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParamKind, PluginParams, TransitionSpan, plugin,
+};
 
 type Px = [f32; 4];
 
@@ -219,6 +221,56 @@ fn border_grows_the_frame() {
     }
     assert!(close(at(pad, pad), [0.0, 1.0, 0.0, 1.0]), "{:?}", at(pad, pad));
     assert!(close(at(pad + w - 1, pad + h - 1), [0.0, 1.0, 0.0, 1.0]));
+}
+
+/// The values of parameter `id` in `flat`.
+fn values<'a>(m: &PluginManifest, flat: &'a [f64], id: &str) -> &'a [f64] {
+    let mut at = 0;
+    for p in &m.params {
+        if p.id == id {
+            return &flat[at..at + p.kind.width()];
+        }
+        at += p.kind.width();
+    }
+    panic!("no parameter {id}");
+}
+
+#[test]
+fn a_button_reads_the_picture_and_returns_only_what_it_set() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    let p = effect("org.filmcraft.test.allparams");
+    let m = p.manifest();
+    let button = m.buttons.iter().find(|b| b.id == "button").expect("the button is listed");
+    assert_eq!((button.name.as_str(), button.group.as_str()), ("Button", "Main"));
+    assert_eq!(m.params.get(button.at - 1).map(|p| p.id.as_str()), Some("custom"), "it comes after the parameter before it");
+
+    let (w, h) = (2, 4);
+    // values that are not the defaults, to see that the others stay as they were
+    let (flat, texts) = defaults(&*p, &[("double", &[0.1 + 0.2]), ("double3d_x", &[1.0 / 3.0])]);
+    let mut px = vec![[0.5, 0.25, 0.125, 1.0]; (w * h) as usize];
+    let press = |px: &mut [Px], id: &str| {
+        let mut frame = PluginFrame { width: w, height: h, pixels: px, scale: 0.5, origin: [0.0; 2], layer_size: [4.0, 8.0] };
+        p.press(id, &mut frame, &PluginParams { manifest: m, flat: &flat, texts: &texts }, TIME, &host(w, h))
+    };
+    let done = press(&mut px, "button").expect("press");
+    let get = |id: &str| values(m, &done.flat, id).to_vec();
+    assert_eq!(get("double"), [0.5]);
+    assert_eq!(get("grouped"), [1.0], "it reads back what it set");
+    assert_eq!((get("int"), get("bool"), get("choice")), (vec![7.0], vec![0.0], vec![2.0]));
+    assert_eq!(get("rgba"), [0.5, 0.25, 0.125, 1.0]);
+    // canonical (3, 1), y up, in a layer 8 high at half size
+    assert_eq!(get("double2d"), [1.5, 3.5]);
+    assert_eq!(done.message.as_deref(), Some("measured"));
+    assert_eq!(done.texts, ["pressed", "opaque-data"]);
+    for id in ["double3d_x", "double3d_y", "double3d_z"] {
+        assert_eq!(values(m, &done.flat, id), values(m, &flat, id), "{id} was not set");
+    }
+
+    assert_eq!(press(&mut vec![[0.0, 0.0, 0.0, 1.0]; (w * h) as usize], "button"), Err("nothing to measure".into()));
+    assert!(press(&mut px, "double").is_err(), "not a button");
 }
 
 /// A transition from frame 0 to frame 10 at 10 fps, now at frame 5: the outgoing clip is grey `t / 4`

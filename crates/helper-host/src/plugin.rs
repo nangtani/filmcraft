@@ -168,6 +168,31 @@ pub struct TransitionSpan {
     pub to_range: (f64, f64),
 }
 
+/// A button of a plug-in: it has no value, and pressing it ([`EffectPlugin::press`]) may change the
+/// values of the parameters (an analysis, say).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginButton {
+    pub id: String,
+    pub name: String,
+    /// As [`PluginParam::group`].
+    #[serde(default)]
+    pub group: String,
+    /// How many of the manifest's parameters come before it.
+    #[serde(default)]
+    pub at: usize,
+}
+
+/// What pressing a button did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pressed {
+    /// All parameter values afterwards, flattened like [`PluginParams::flat`]. Those the plug-in did
+    /// not set are exactly the ones it was given.
+    pub flat: Vec<f64>,
+    pub texts: Vec<String>,
+    /// What the plug-in tells the user.
+    pub message: Option<String>,
+}
+
 /// What a plug-in declares about itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -189,6 +214,9 @@ pub struct PluginManifest {
     /// Set when the effect is a transition between two clips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<TransitionParams>,
+    /// Its buttons. Not among `params`, so that an app that doesn't know them ignores them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<PluginButton>,
 }
 
 impl PluginManifest {
@@ -237,6 +265,9 @@ impl PluginManifest {
                     return Err(format!("plug-in `{}`: slider `{}` needs min ≤ default ≤ max (and sliderMin ≤ sliderMax)", self.id, p.id));
                 }
             }
+        }
+        if self.buttons.len() > max_params || self.buttons.iter().any(|b| b.id.is_empty() || !seen.insert(b.id.as_str())) {
+            return Err(format!("plug-in `{}`: too many buttons, or one with a bad or duplicate id", self.id));
         }
         if let Some(t) = &self.transition {
             let kind = |id: &str| self.params.iter().find(|p| p.id == id).map(|p| &p.kind);
@@ -442,6 +473,11 @@ pub trait EffectPlugin: Send + Sync {
     /// called from several threads at once.
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, _host: &dyn PluginHost) -> Result<(), String> {
         self.render(frame, params, time)
+    }
+    /// Press the button `id` of [`PluginManifest::buttons`] with the effect as it is at `time`:
+    /// `frame` holds its input and is only read. May take long.
+    fn press(&self, id: &str, _frame: &mut PluginFrame, _params: &PluginParams, _time: f64, _host: &dyn PluginHost) -> Result<Pressed, String> {
+        Err(format!("`{id}` can't be pressed"))
     }
     /// Whether rendering reads the layer at other times (its neighbouring frames). Default
     /// false; the render cache keys a layer with such an effect on its layer time. WebAssembly

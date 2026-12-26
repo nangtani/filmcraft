@@ -1,6 +1,7 @@
 //! Plug-in effects that are not installed: the project keeps them, and an export says so.
 
 use crate::Session;
+use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginManifest, PluginParams, Pressed};
 use filmcraft_project::effect::{PLUGIN_NAME, PluginEffect, find_effect, register_plugin_effects};
 use filmcraft_project::{EffectDef, Param, ParamValue, TrackKind};
 use serde_json::json;
@@ -11,7 +12,7 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     const SILENT: &str = "plugin:org.example.silent";
     let plugin = |id, transition_frames| {
         let def = EffectDef { id, name: id, params: Vec::new(), ..find_effect("cross_dissolve").unwrap().clone() };
-        PluginEffect { def, points: Vec::new(), transition_frames }
+        PluginEffect { def, points: Vec::new(), transition_frames, buttons: Vec::new() }
     };
     register_plugin_effects(vec![plugin(SHORT, Some(5)), plugin(SILENT, None)]);
     let mut s = Session::default();
@@ -23,6 +24,131 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     assert_eq!(length(json!({"effect": SHORT, "clip": clip, "edge": "in"})), rate.tick_of(5));
     assert_eq!(length(json!({"effect": SILENT, "clip": clip, "edge": "in"})), usual);
     assert_eq!(length(json!({"effect": SHORT, "clip": clip, "edge": "in", "frames": 12})), rate.tick_of(12), "an explicit length wins");
+}
+
+/// Its button `measure` sets `amount` to 0.75 and stores a text of its own, once `GATE` is open.
+struct Measure(PluginManifest);
+
+static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl EffectPlugin for Measure {
+    fn manifest(&self) -> &PluginManifest {
+        &self.0
+    }
+    fn render(&self, _: &mut PluginFrame, _: &PluginParams, _: f64) -> Result<(), String> {
+        Ok(())
+    }
+    fn press(&self, _: &str, _: &mut PluginFrame, params: &PluginParams, _: f64, _: &dyn PluginHost) -> Result<Pressed, String> {
+        let _open = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if params.flat[1] != 0.0 {
+            return Err("nothing to measure".into());
+        }
+        Ok(Pressed { flat: vec![0.75, 0.0], texts: vec!["measured".into()], message: Some("all good".into()) })
+    }
+}
+
+#[test]
+fn a_plugin_button_saves_what_it_set_as_one_undo_step() {
+    use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind, register_plugin};
+    let slider = |id: &str| PluginParam {
+        id: id.into(),
+        name: id.into(),
+        group: String::new(),
+        kind: PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false },
+    };
+    let state = PluginParam { id: "state".into(), name: "state".into(), group: String::new(), kind: PluginParamKind::Hidden { default: String::new() } };
+    let manifest = PluginManifest {
+        api: 2,
+        id: "org.example.measure".into(),
+        name: "Measure".into(),
+        category: "Test".into(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        params: vec![slider("amount"), slider("fail"), state],
+        transition: None,
+        buttons: vec![PluginButton { id: "measure".into(), name: "Measure It".into(), group: String::new(), at: 1 }],
+    };
+    register_plugin(std::sync::Arc::new(Measure(manifest))).unwrap();
+    filmcraft_render::plugin_fx::scan_paths(&[]);
+    const ID: &str = "plugin:org.example.measure";
+    let listed = Session::default().execute("effects.list", json!({})).unwrap();
+    let listed = listed.as_array().unwrap().iter().find(|e| e["id"] == ID).unwrap().clone();
+    assert_eq!(listed["buttons"], json!([{"id": "measure", "label": "Measure It", "group": null}]));
+
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": ID})).unwrap();
+    let effect = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().find(|e| e.effect == ID).unwrap().clone();
+    let press = |s: &mut Session, wait: bool| s.execute("effects.pressButton", json!({"clip": clip.0, "effect": ID, "button": "measure", "wait": wait}));
+    let steps = |s: &Session| s.history.undo.len();
+    let fresh = effect(&s);
+
+    let n = steps(&s);
+    let out = press(&mut s, true).unwrap();
+    assert_eq!((&out["changed"], &out["message"]), (&json!(["amount", "state"]), &json!("all good")));
+    let measured = effect(&s);
+    assert_eq!(measured.params["amount"].value, ParamValue::Float(0.75));
+    assert_eq!(measured.params["state"].value, ParamValue::Text("measured".into()));
+    assert_eq!(steps(&s), n + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s), fresh);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(effect(&s), measured);
+    // pressing again finds nothing new to save
+    press(&mut s, true).unwrap();
+    assert_eq!(steps(&s), n + 1);
+    // a reset also drops what the plug-in stored
+    let index = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == ID).unwrap();
+    s.execute("effects.reset", json!({"clip": clip.0, "index": index})).unwrap();
+    assert!(!effect(&s).params.contains_key("state"));
+
+    // an animated parameter gets a keyframe at the playhead
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": ID, "param": "amount", "value": 0.0, "keyframe": true, "time": 0})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 1.0})).unwrap();
+    press(&mut s, true).unwrap();
+    assert_eq!(effect(&s).params["amount"].keyframes.iter().map(|k| k.value.clone()).collect::<Vec<_>>(), [ParamValue::Float(0.0), ParamValue::Float(0.75)]);
+
+    let end = |s: &mut Session, job: u64| {
+        let start = std::time::Instant::now();
+        while s.button_jobs.iter().any(|p| p.job == job) {
+            assert!(start.elapsed().as_secs() < 60, "the button never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.poll_persistence();
+        }
+        s.jobs.iter().find(|j| j.id == job).unwrap().result.lock().unwrap().clone().unwrap().map(|_| ())
+    };
+    let set = |s: &mut Session, param: &str, v: f64| s.execute("effects.setParam", json!({"clip": clip.0, "effect": ID, "param": param, "value": v})).unwrap();
+    s.execute("effects.reset", json!({"clip": clip.0, "index": index})).unwrap();
+
+    // in the background: one press at a time, and a change meanwhile drops the result
+    let closed = GATE.lock().unwrap();
+    let job = press(&mut s, false).unwrap()["job"].as_u64().unwrap();
+    assert_eq!(crate::plugin_buttons::running(&s, clip, index), Some("measure"));
+    assert!(press(&mut s, false).unwrap_err().to_string().contains("still running"));
+    set(&mut s, "amount", 0.5);
+    assert_eq!(crate::plugin_buttons::running(&s, clip, index), None);
+    let before = effect(&s);
+    drop(closed);
+    assert!(end(&mut s, job).unwrap_err().contains("changed or removed"));
+    assert_eq!(effect(&s), before);
+
+    // cancelled: nothing is saved
+    let closed = GATE.lock().unwrap();
+    let job = press(&mut s, false).unwrap()["job"].as_u64().unwrap();
+    s.execute("jobs.cancel", json!({"job": job})).unwrap();
+    drop(closed);
+    assert_eq!(end(&mut s, job), Err("stopped".into()));
+    assert_eq!(effect(&s), before);
+
+    // left alone it saves; when the plug-in fails, its reason is passed on
+    let job = press(&mut s, false).unwrap()["job"].as_u64().unwrap();
+    assert_eq!(end(&mut s, job), Ok(()));
+    assert_ne!(effect(&s), before);
+    set(&mut s, "fail", 1.0);
+    assert!(press(&mut s, true).unwrap_err().to_string().contains("nothing to measure"));
+    assert!(s.execute("effects.pressButton", json!({"clip": clip.0, "effect": ID, "button": "nope"})).is_err());
 }
 
 #[test]

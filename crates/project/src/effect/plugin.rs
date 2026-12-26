@@ -26,12 +26,26 @@ pub struct PluginEffect {
     pub points: Vec<(&'static str, (f64, f64))>,
     /// How many frames a new transition lasts when the plug-in asks for a length of its own.
     pub transition_frames: Option<u32>,
+    pub buttons: Vec<PluginButton>,
+}
+
+/// A button among a plug-in effect's parameters. It has no value of its own: pressing it
+/// (`effects.pressButton`) lets the plug-in change the parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginButton {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// As [`super::ParamDef::group`].
+    pub group: Option<&'static str>,
+    /// How many of the definition's parameters come before it.
+    pub at: usize,
 }
 
 struct Registered {
     def: &'static EffectDef,
     points: HashMap<&'static str, (f64, f64)>,
     transition_frames: Option<u32>,
+    buttons: &'static [PluginButton],
 }
 
 static PLUGINS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
@@ -42,9 +56,14 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 pub fn register_plugin_effects(effects: Vec<PluginEffect>) -> usize {
     let mut all = PLUGINS.write().unwrap_or_else(PoisonError::into_inner);
     let before = all.len();
-    for PluginEffect { def, points, transition_frames } in effects {
+    for PluginEffect { def, points, transition_frames, buttons } in effects {
         if def.id.starts_with(PLUGIN_PREFIX) && !all.iter().any(|r| r.def.id == def.id) {
-            all.push(Registered { def: Box::leak(Box::new(def)), points: points.into_iter().collect(), transition_frames });
+            all.push(Registered {
+                def: Box::leak(Box::new(def)),
+                points: points.into_iter().collect(),
+                transition_frames,
+                buttons: Box::leak(buttons.into_boxed_slice()),
+            });
         }
     }
     let added = all.len() - before;
@@ -63,6 +82,14 @@ pub fn plugin_effects_revision() -> u64 {
 /// The length in frames the plug-in transition `id` asks to start with, if it asks for one.
 pub fn preferred_transition_frames(id: &str) -> Option<u32> {
     PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == id)?.transition_frames
+}
+
+/// The buttons of the plug-in effect `id`, in the order the plug-in lists them.
+pub fn plugin_buttons(id: &str) -> &'static [PluginButton] {
+    if !id.starts_with(PLUGIN_PREFIX) {
+        return &[];
+    }
+    PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == id).map_or(&[], |r| r.buttons)
 }
 
 /// The registered plug-in effects, in registration order.
@@ -126,7 +153,7 @@ mod tests {
             float32: true,
             yuv: false,
         };
-        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None }
+        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None, buttons: vec![] }
     }
 
     #[test]

@@ -721,6 +721,59 @@ pub(crate) fn item_layer_ex(
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }
 
+/// Run `f` on the picture that effect `idx` of `item` gets at timeline `t`, at full size, and the
+/// context it would render in. `None` when the clip shows nothing there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn with_effect_input<R>(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    idx: usize,
+    t: Tick,
+    sources: &dyn SourceProvider,
+    f: impl FnOnce(Image, &effects::FxCtx) -> R,
+) -> Option<R> {
+    let opts = RenderOptions::default();
+    let ss = &seq.settings;
+    let tc = format_time(t, ss.frame_rate, ss.drop_frame, TimeDisplay::Timecode, ss.sample_rate as i64);
+    let mt = item.effect_time_at(t);
+    let cx = effects::FxCtx {
+        t: mt,
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: (t - item.start).seconds(),
+        timecode: &tc,
+        clip_name: &item.name,
+        project: Some(project),
+        env: None,
+        frame_rate: ss.frame_rate.as_f64(),
+        working: ss.color.working,
+    };
+    let before = |img: &mut Image, cx: &effects::FxCtx| {
+        for e in item.effects.iter().take(idx).filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
+            mask::apply_effect(img, e, cx);
+        }
+    };
+    if is_adjustment(project, item) {
+        // it works on the picture of the tracks under it
+        let mut below = seq.clone();
+        let track = below.video_tracks.iter().position(|tr| tr.items.iter().any(|i| i.id == item.id))?;
+        below.video_tracks.truncate(track);
+        let mut img = render_seq(project, &below, t, RenderOptions { working_output: true, ..opts }, sources);
+        before(&mut img, &cx);
+        return Some(f(img, &cx));
+    }
+    let src_size = source_size(project, item.item)?;
+    let mut img = base_layer(project, seq, item, t, opts, sources, 1.0)?;
+    let mask_scale = img.w as f32 / src_size.0.max(1) as f32;
+    let motion = reframe_cover(seq, item, src_size, motion_matrix(seq, item, src_size, source_par(project, item.item), mt));
+    let m = motion.then_apply(&Affine::scale(1.0 / mask_scale as f64, 1.0 / mask_scale as f64));
+    let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want: 1.0, layer_size: (img.w, img.h), layer_to_output: m, tc: &tc };
+    let cx = effects::FxCtx { px_scale: mask_scale.min(MAX_EFFECT_PX_SCALE), mask_scale, env: Some(&env), ..cx };
+    before(&mut img, &cx);
+    Some(f(img, &cx))
+}
+
 /// The layer of a plain media frame (see [`item_layer_ex`]): only the part with alpha when the frame
 /// has an alpha plane, the whole picture otherwise (opaque when it has no alpha at all, or when its
 /// alpha is opaque everywhere).
