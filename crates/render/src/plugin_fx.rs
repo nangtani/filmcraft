@@ -110,6 +110,15 @@ fn depth_id(id: &str) -> String {
 /// The longest starting length a plug-in transition may ask for.
 const MAX_TRANSITION_FRAMES: u32 = 10_000;
 
+/// How the ids of our own plug-ins start.
+const OWN_IDS: &[&str] = &["com.nangtani.", "local."];
+
+/// The Effects panel folder of the plug-in `id`. The only helper there is hosts OpenFX.
+fn folder(id: &str) -> &'static [&'static str] {
+    use filmcraft_project::vtransition::{OFX_FOLDER_KEY, OWN_PLUGINS_FOLDER_KEY};
+    if OWN_IDS.iter().any(|own| id.starts_with(own)) { &[OWN_PLUGINS_FOLDER_KEY] } else { &[OFX_FOLDER_KEY] }
+}
+
 fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     let mut points = Vec::new();
     // the host sets a transition's progress
@@ -120,8 +129,7 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
         // like the built-in transitions, whose settings have no keyframes
         params.iter_mut().for_each(|p| p.animatable = false);
     }
-    // the only helper there is hosts OpenFX
-    let category = &[filmcraft_project::vtransition::OFX_FOLDER_KEY];
+    let category = folder(&m.id);
     let def = EffectDef { id, name: leak(&m.name), kind, category, params, intrinsic: false, accelerated: false, float32: true, yuv: false };
     // a length no one could mean is as good as none
     let transition_frames = m.transition.as_ref().and_then(|t| t.frames).filter(|f| (1..=MAX_TRANSITION_FRAMES).contains(f));

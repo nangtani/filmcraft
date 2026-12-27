@@ -163,7 +163,7 @@ fn rows(app: &mut FilmcraftApp, ctx: &egui::Context, filter: &str) -> Vec<Row> {
         if top == "Video Effects" || top == "Legacy" {
             items.sort_by_key(|d| (d.category.get(1) == Some(&"Obsolete"), d.category.get(1).copied().unwrap_or(""), d.name.to_ascii_lowercase()));
         }
-        let ofx = top == filmcraft_project::vtransition::OFX_FOLDER_KEY;
+        let ofx = [filmcraft_project::vtransition::OFX_FOLDER_KEY, filmcraft_project::vtransition::OWN_PLUGINS_FOLDER_KEY].contains(&top);
         if ofx {
             items.sort_by_key(|d| (d.name.to_ascii_lowercase(), is_transition(d)));
         }
@@ -508,26 +508,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn openfx_plugins_share_one_folder() {
+    fn openfx_plugins_have_a_folder_and_our_own_have_another() {
         use filmcraft_project::effect::{PluginEffect, find_effect, register_plugin_effects};
         crate::i18n::in_english(|| {
             let ctx = egui::Context::default();
             crate::framework::install_headless(&ctx);
             let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
-            let plugin = |id, name, like: &str| {
-                let def = filmcraft_project::EffectDef { id, name, category: &["OFX"], params: Vec::new(), ..find_effect(like).unwrap().clone() };
+            let plugin = |id: &'static str, name, like: &str| {
+                let category: &[&str] = if id.contains("nangtani") { &["nangtani"] } else { &["OFX"] };
+                let def = filmcraft_project::EffectDef { id, name, category, params: Vec::new(), ..find_effect(like).unwrap().clone() };
                 PluginEffect { def, points: Vec::new(), transition_frames: None, buttons: Vec::new(), files: Vec::new() }
             };
             register_plugin_effects(vec![
                 plugin("plugin:org.example.tape", "Tape", "crop"),
                 plugin("plugin:org.example.bridge.transition", "Bridge", "cross_dissolve"),
                 plugin("plugin:org.example.bridge", "Bridge", "crop"),
+                plugin("plugin:com.nangtani.cut.transition", "Cut", "cross_dissolve"),
+                plugin("plugin:com.nangtani.cut", "Cut", "crop"),
             ]);
-            app.ui.expanded_fx = vec!["OFX".into()];
+            app.ui.expanded_fx = vec!["OFX".into(), "nangtani".into()];
             let rows = rows(&mut app, &ctx, "");
-            let at = rows.iter().position(|r| r.label == "OFX").expect("the folder is shown");
-            let listed: Vec<_> = rows[at + 1..].iter().take_while(|r| r.depth > 0).map(|r| (r.label.as_str(), r.depth, r.transition)).collect();
-            assert_eq!(listed, [("Bridge", 1, false), ("Bridge (Transition)", 1, true), ("Tape", 1, false)]);
+            let listed = |folder: &str| -> Vec<_> {
+                let at = rows.iter().position(|r| r.label == folder && r.depth == 0).expect("the folder is shown");
+                rows[at + 1..].iter().take_while(|r| r.depth > 0).map(|r| (r.label.as_str(), r.depth, r.transition)).collect()
+            };
+            assert_eq!(listed("OFX"), [("Bridge", 1, false), ("Bridge (Transition)", 1, true), ("Tape", 1, false)]);
+            assert_eq!(listed("nangtani"), [("Cut", 1, false), ("Cut (Transition)", 1, true)]);
         });
     }
 

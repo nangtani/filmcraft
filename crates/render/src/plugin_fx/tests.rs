@@ -343,3 +343,13 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
         assert!(same(plain(&p, f), without[f as usize]), "frame {f}");
     }
 }
+
+#[test]
+fn our_own_plugins_have_a_folder_of_their_own() {
+    for id in ["com.nangtani.glidecut", "com.nangtani.glidecut.transition", "local.greenkey.greenscreenkey"] {
+        assert_eq!(folder(id), ["nangtani"], "{id}");
+    }
+    for id in ["net.sf.openfx.grainplugin", "wtf.vala_ntscrs", "localhost.fx"] {
+        assert_eq!(folder(id), ["OFX"], "{id}");
+    }
+}

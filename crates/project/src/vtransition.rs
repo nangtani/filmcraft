@@ -20,9 +20,21 @@ pub fn effect_folder_label(key: &str) -> &str {
 /// The folder of OpenFX plug-ins, effects and transitions alike. Not shown without any.
 pub const OFX_FOLDER_KEY: &str = "OFX";
 
+/// The folder of our own OpenFX plug-ins, apart from everyone else's. Not shown without any.
+pub const OWN_PLUGINS_FOLDER_KEY: &str = "nangtani";
+
 /// Top-level Effects panel keys, in their established order.
-pub const EFFECT_TOP_FOLDERS: &[&str] =
-    &["Presets", COLOR_PRESETS_FOLDER_KEY, "Audio Effects", "Audio Transitions", "Video Effects", "Video Transitions", OFX_FOLDER_KEY, "Legacy"];
+pub const EFFECT_TOP_FOLDERS: &[&str] = &[
+    "Presets",
+    COLOR_PRESETS_FOLDER_KEY,
+    "Audio Effects",
+    "Audio Transitions",
+    "Video Effects",
+    "Video Transitions",
+    OWN_PLUGINS_FOLDER_KEY,
+    OFX_FOLDER_KEY,
+    "Legacy",
+];
 
 /// The ten `Video Transitions` sub-folders, in panel order.
 pub const VIDEO_TRANSITION_FOLDERS: &[&str] =
