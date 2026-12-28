@@ -95,7 +95,7 @@ fn write_value(kind: PKind, vals: &[PVal], va: &mut VarArgs) -> OfxStatus {
         PKind::Double2D | PKind::Int2D => 2,
         PKind::Double3D | PKind::Int3D | PKind::Rgb => 3,
         PKind::Rgba => 4,
-        PKind::Bytes | PKind::Group | PKind::Page | PKind::Push => return K_STAT_ERR_UNSUPPORTED,
+        PKind::Bytes | PKind::Parametric | PKind::Group | PKind::Page | PKind::Push => return K_STAT_ERR_UNSUPPORTED,
     };
     for i in 0..n {
         let p: *mut c_void = va.next_ptr();
@@ -279,7 +279,7 @@ fn read_new_value(kind: PKind, va: &mut VarArgs) -> Option<Vec<PVal>> {
             // SAFETY: a C string from the plug-in.
             vec![PVal::text(unsafe { str_arg(p) }.unwrap_or(""))]
         }
-        PKind::Bytes | PKind::Group | PKind::Page | PKind::Push => return None,
+        PKind::Bytes | PKind::Parametric | PKind::Group | PKind::Page | PKind::Push => return None,
     })
 }
 

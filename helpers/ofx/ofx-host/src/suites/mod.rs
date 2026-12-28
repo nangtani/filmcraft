@@ -16,6 +16,7 @@ pub mod message;
 pub mod misc;
 pub mod multithread;
 pub mod parameter;
+pub mod parametric;
 pub mod property;
 
 /// The `OfxHost` struct plus the property set it points at.
@@ -65,6 +66,7 @@ fn build_host_props() -> PropSet {
     p.put_int(PH_SUPPORTS_STR_CHOICE_ANIMATION, 0);
     p.put_int(PH_SUPPORTS_STR_CHOICE, 1);
     p.put_int(PH_SUPPORTS_CUSTOM_INTERACT, 0);
+    p.put_int(PH_SUPPORTS_PARAMETRIC_ANIMATION, 0);
     p.put_int(PH_MAX_PARAMETERS, -1);
     p.put_int(PH_MAX_PAGES, 0);
     p.put_ints(PH_PAGE_ROW_COLUMN_COUNT, &[0, 0]);
@@ -100,6 +102,7 @@ extern "C" fn fetch_suite(_host: Handle, name: *const c_char, version: c_int) ->
             (SUITE_INTERACT, 1) => &misc::INTERACT as *const OfxInteractSuiteV1 as *const c_void,
             (SUITE_PROGRESS, 1 | 2) => &misc::PROGRESS as *const OfxProgressSuite as *const c_void,
             (SUITE_TIMELINE, 1) => &misc::TIMELINE as *const OfxTimeLineSuiteV1 as *const c_void,
+            (SUITE_PARAMETRIC, 1) => &parametric::SUITE as *const OfxParametricParameterSuiteV1 as *const c_void,
             _ => {
                 crate::props::note_unknown(&format!("suite {name} v{version}"));
                 std::ptr::null()

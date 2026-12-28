@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use filmcraft_helper_host::plugin::{
-    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParamKind, PluginParams, TransitionSpan, plugin,
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParamKind, PluginParams, TransitionSpan, curve_text, plugin,
 };
 
 type Px = [f32; 4];
@@ -77,6 +77,7 @@ fn defaults(p: &dyn EffectPlugin, set: &[(&str, &[f64])]) -> (Vec<f64>, Vec<Stri
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
             PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Curve { default, .. } => texts.push(curve_text(default)),
         }
     }
     (flat, texts)

@@ -25,6 +25,7 @@
 
 pub mod blocklist;
 pub mod clips;
+pub mod curves;
 pub mod effect;
 pub mod ffi;
 pub mod instance;

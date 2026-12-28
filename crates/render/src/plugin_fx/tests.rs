@@ -97,6 +97,46 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
     assert_eq!(failing(&e.effect), None, "it works again");
 }
 
+#[test]
+fn a_curve_reaches_the_plugin_in_its_own_units() {
+    let default = vec![[0.1, 1.0], [6.0, 1.0]];
+    let kind = |red| PluginParamKind::Curve { default: default.clone(), range: [0.0, 6.0], values: [-1.0, 1.0], red };
+    let param = |red| PluginParam { id: "curve".into(), name: "Curve".into(), group: String::new(), kind: kind(red) };
+    let def = param_defs(&param(None), &mut Vec::new()).remove(0);
+    assert_eq!((def.kind, def.animatable), (ParamKind::Curve { hue: false }, false));
+    let sent = |red, v: ParamValue| {
+        let m = PluginManifest {
+            api: 2,
+            id: "org.test.curve".into(),
+            name: "Test Curve".into(),
+            category: "Test".into(),
+            version: String::new(),
+            author: String::new(),
+            description: String::new(),
+            params: vec![param(red)],
+            transition: None,
+            buttons: vec![],
+        };
+        let mut e = filmcraft_project::find_effect("invert").unwrap().instance();
+        e.params.insert("curve".into(), filmcraft_project::Param::new(v));
+        let (flat, texts) = flatten(&m, &e, Tick::ZERO, Grid { pad: 0, scale: 1.0, layer: [1.0, 1.0] });
+        assert!(flat.is_empty());
+        curve_points(&texts[0]).unwrap()
+    };
+    // 0.1 is not a number an f32 can hold, yet the default comes back as it was
+    assert_eq!(sent(None, def.default.clone()), default);
+    assert_eq!(sent(None, ParamValue::Curve(vec![[0.0, 0.25], [0.5, 1.0]])), [[0.0, -0.5], [3.0, 1.0]]);
+    // without points: as the graph draws it
+    assert_eq!(sent(None, ParamValue::Curve(vec![])), [[0.0, -1.0], [6.0, 1.0]]);
+    assert_eq!(sent(Some(1.0), ParamValue::Curve(vec![])), [[1.0, 0.0]]);
+    // a hue curve starts at red, wherever the plug-in has that
+    let hue = [[1.0, 0.0], [2.5, 1.0], [5.5, -1.0]];
+    let kept = to_graph(&hue, [0.0, 6.0], [-1.0, 1.0], Some(1.0));
+    assert_eq!(kept, [[0.0, 0.5], [0.25, 1.0], [0.75, 0.0]]);
+    assert_eq!(sent(Some(1.0), ParamValue::Curve(kept)), hue);
+    assert_eq!(to_graph(&[[0.0, 1.0]], [0.0, 6.0], [-1.0, 1.0], Some(3.0)), [[0.5, 1.0]]);
+}
+
 /// Its button `go` sets one parameter of each kind from the picture; `fail` fails.
 struct FakeButton(PluginManifest);
 
@@ -129,7 +169,9 @@ impl EffectPlugin for FakeButton {
         flat[4..6].copy_from_slice(&[4.0 * frame.scale, 2.0 * frame.scale]);
         flat[8] = 9.0;
         flat[10..14].copy_from_slice(&[0.25, 0.5, 0.75, 1.0]);
-        Ok(filmcraft_helper_host::plugin::Pressed { flat, texts: vec![params.texts[0].clone(), "data".into()], message: Some("done".into()) })
+        assert_eq!(params.text("curve"), "[[0.0,1.0],[5.0,1.0]]");
+        let texts = vec![params.texts[0].clone(), "data".into(), curve_text(&[[0.0, 1.0], [3.0, 2.0]])];
+        Ok(filmcraft_helper_host::plugin::Pressed { flat, texts, message: Some("done".into()) })
     }
 }
 
@@ -160,18 +202,19 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
             param("layer", PluginParamKind::Layer),
             param("words", PluginParamKind::Text { default: "as it was".into(), file: false }),
             param("state", PluginParamKind::Hidden { default: String::new() }),
+            param("curve", PluginParamKind::Curve { default: vec![[0.0, 1.0], [5.0, 1.0]], range: [0.0, 6.0], values: [0.0, 2.0], red: Some(1.5) }),
         ],
         transition: None,
         // after the 3D point (two rows here), and after everything, two of which have no row
-        buttons: vec![button("go", 6), button("fail", 11)],
+        buttons: vec![button("go", 6), button("fail", 12)],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeButton(manifest))).unwrap();
     register();
     let id = "plugin:org.test.button";
     let def = filmcraft_project::find_effect(id).unwrap();
     let buttons = filmcraft_project::effect::plugin_buttons(id);
-    assert_eq!(buttons.iter().map(|b| (b.id, b.label, b.at)).collect::<Vec<_>>(), [("go", "GO", 7), ("fail", "FAIL", 10)]);
-    assert_eq!((def.params[6].id, def.params.len()), ("spot__z", 10));
+    assert_eq!(buttons.iter().map(|b| (b.id, b.label, b.at)).collect::<Vec<_>>(), [("go", "GO", 7), ("fail", "FAIL", 11)]);
+    assert_eq!((def.params[6].id, def.params.len()), ("spot__z", 11));
 
     let (mut p, seq, map) = crate::tests::two_ramps();
     let t = filmcraft_time::FrameRate::FPS_24.tick_of(10);
@@ -182,7 +225,7 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
     let plain = go(&p, 0, "go").unwrap();
     assert_eq!(plain.message.as_deref(), Some("done"));
     let ids: Vec<&str> = plain.changed.iter().map(|(id, _)| id.as_str()).collect();
-    assert_eq!(ids, ["amount", "count", "on", "mode", "at", "spot__z", "tint", "state"]);
+    assert_eq!(ids, ["amount", "count", "on", "mode", "at", "spot__z", "tint", "state", "curve"]);
     let got = |r: &Pressed, id: &str| r.changed.iter().find(|(i, _)| i == id).unwrap().1.clone();
     assert_eq!(got(&plain, "count"), ParamValue::Float(3.0));
     assert_eq!(got(&plain, "on"), ParamValue::Bool(false));
@@ -191,6 +234,8 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
     assert_eq!(got(&plain, "spot__z"), ParamValue::Float(9.0));
     assert_eq!(got(&plain, "tint"), ParamValue::Color([0.25, 0.5, 0.75, 1.0]));
     assert_eq!(got(&plain, "state"), ParamValue::Text("data".into()));
+    // the plug-in gets and sets the curve in its own units
+    assert_eq!(got(&plain, "curve"), ParamValue::Curve(vec![[0.25, 1.0], [0.75, 0.5]]));
 
     // an effect before it is part of its input, one after it is not
     let invert = filmcraft_project::find_effect("invert").unwrap().instance();

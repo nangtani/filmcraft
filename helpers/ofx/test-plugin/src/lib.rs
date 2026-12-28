@@ -1,4 +1,4 @@
-//! A tiny OpenFX plug-in bundle used to test FilmCraft's OFX host. It exports six effects:
+//! A tiny OpenFX plug-in bundle used to test FilmCraft's OFX host. It exports seven effects:
 //!
 //! * `org.filmcraft.test.Invert`: filter, inverts the colours (double param `amount`);
 //! * `org.filmcraft.test.Echo`: filter, averages Source at `t` and `t - 1` (temporal access);
@@ -11,6 +11,8 @@
 //!   held still;
 //! * `org.filmcraft.test.AllParams`: declares every parameter type, passes the image through. Its
 //!   button sets one parameter of each kind from the picture, and says so.
+//! * `org.filmcraft.test.Curves`: puts red through the first curve of a parametric parameter and green
+//!   through the second (0 to 2, a gain of 1 by default). Its button changes the second.
 //!
 //! Float RGBA only. Rows are addressed through `OfxImagePropRowBytes` (which may be negative).
 
@@ -30,8 +32,9 @@ const BORDER: usize = 2;
 const MIX: usize = 3;
 const ALL_PARAMS: usize = 4;
 const BRIDGE: usize = 5;
+const CURVES: usize = 6;
 
-const LABELS: [&CStr; 6] = [c"FC Test Invert", c"FC Test Echo", c"FC Test Border", c"FC Test Mix", c"FC Test All Params", c"FC Test Bridge"];
+const LABELS: [&CStr; 7] = [c"FC Test Invert", c"FC Test Echo", c"FC Test Border", c"FC Test Mix", c"FC Test All Params", c"FC Test Bridge", c"FC Test Curves"];
 
 static HOST: AtomicPtr<OfxHost> = AtomicPtr::new(null_mut());
 static SUITES: OnceLock<Suites> = OnceLock::new();
@@ -64,13 +67,14 @@ macro_rules! plug {
     };
 }
 
-static PLUGINS: [Plug; 6] = [
+static PLUGINS: [Plug; 7] = [
     plug!(c"org.filmcraft.test.Invert", INVERT),
     plug!(c"org.filmcraft.test.Echo", ECHO),
     plug!(c"org.filmcraft.test.Border", BORDER),
     plug!(c"org.filmcraft.test.Mix", MIX),
     plug!(c"org.filmcraft.test.AllParams", ALL_PARAMS),
     plug!(c"org.filmcraft.test.Bridge", BRIDGE),
+    plug!(c"org.filmcraft.test.Curves", CURVES),
 ];
 
 #[unsafe(no_mangle)]
@@ -106,6 +110,9 @@ unsafe fn dispatch(k: usize, action: &[u8], effect: Effect, in_args: Props, out_
             b"OfxImageEffectActionRender" => render(k, effect, in_args),
             b"OfxActionInstanceChanged" if k == ALL_PARAMS && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("button") => {
                 press(effect, in_args)
+            }
+            b"OfxActionInstanceChanged" if k == CURVES && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("button") => {
+                press_curves(param(effect, c"curves"))
             }
             _ => REPLY_DEFAULT,
         }
@@ -195,6 +202,7 @@ unsafe fn describe_in_context(k: usize, effect: Effect, in_args: Props) -> Statu
                 s.set_int(p, c"OfxParamPropMax", 0, 256);
             }
             ALL_PARAMS => describe_all_params(set),
+            CURVES => return describe_curves(set),
             _ => {}
         }
     }
@@ -251,6 +259,49 @@ unsafe fn describe_all_params(set: ParamSet) {
         for (i, n) in names.iter().enumerate() {
             s.set_str(page, c"OfxParamPropPageChild", i as c_int, n);
         }
+    }
+}
+
+/// Two curves over 0..2 with their default points set on the descriptor.
+unsafe fn describe_curves(set: ParamSet) -> Status {
+    let s = suites();
+    unsafe {
+        let p = define_param(set, c"OfxParamTypeParametric", c"curves", c"Curves");
+        s.set_int(p, c"OfxParamPropParametricDimension", 0, 2);
+        for (i, label) in [c"Red", c"Green"].into_iter().enumerate() {
+            s.set_str(p, c"OfxParamPropDimensionLabel", i as c_int, label);
+            s.set_dbl(p, c"OfxParamPropParametricRange", i as c_int, 2.0 * i as f64);
+        }
+        let mut curves = null_mut();
+        (s.param.get_handle)(set, c"curves".as_ptr(), &mut curves, null_mut());
+        define_param(set, c"OfxParamTypePushButton", c"button", c"Button");
+        // the first keeps the standard's default; the second gets points of its own instead
+        let ends = [0.5, 1.5].map(|x| (s.curve.add_control_point)(curves, 1, 0.0, x, 1.0, false));
+        if ends == [OK; 2] { OK } else { FAILED }
+    }
+}
+
+/// The button: leaves the second curve with the points (0, 0), (1, 0.5) and (2, 2), by way of every
+/// function that changes one, and checks what the host says on the way.
+unsafe fn press_curves(p: Param) -> Status {
+    let c = suites().curve;
+    unsafe {
+        let count = || {
+            let mut n = -1;
+            (c.get_n_control_points)(p, 1, 0.0, &mut n);
+            n
+        };
+        let mut ok = count() == 2 && (c.delete_all_control_points)(p, 1) == OK && count() == 0;
+        for (x, y) in [(2.0, 2.0), (0.0, 0.0), (0.5, 9.0), (1.5, 9.0)] {
+            ok &= (c.add_control_point)(p, 1, 0.0, x, y, false) == OK;
+        }
+        // (0, 0) (0.5, 9) (1.5, 9) (2, 2): they are in order of x
+        ok &= (c.delete_control_point)(p, 1, 2) == OK && (c.set_nth_control_point)(p, 1, 0.0, 1, 1.0, 0.5, false) == OK && count() == 3;
+        let (mut x, mut y) = (0.0, 0.0);
+        ok &= (c.get_nth_control_point)(p, 1, 0.0, 1, &mut x, &mut y) == OK && (x, y) == (1.0, 0.5);
+        // no such point, no such curve
+        ok &= (c.get_nth_control_point)(p, 1, 0.0, 3, &mut x, &mut y) != OK && (c.delete_all_control_points)(p, 2) != OK;
+        if ok { OK } else { FAILED }
     }
 }
 
@@ -461,6 +512,18 @@ unsafe fn render(k: usize, effect: Effect, in_args: Props) -> Status {
                 Box::new(move |x, y| {
                     let a = if matte.is_some() { at(&matte, x, y)[3] } else { 1.0 };
                     at(&src, x, y).map(|v| v * a)
+                })
+            }
+            CURVES => {
+                let curves = param(effect, c"curves");
+                let through = move |i: c_int, v: f32| {
+                    let mut out = -1.0;
+                    (s.curve.get_value)(curves, i, time, f64::from(v), &mut out);
+                    out as f32
+                };
+                Box::new(move |x, y| {
+                    let c = at(&src, x, y);
+                    [through(0, c[0]), through(1, c[1]), c[2], c[3]]
                 })
             }
             _ => Box::new(move |x, y| at(&src, x, y)),

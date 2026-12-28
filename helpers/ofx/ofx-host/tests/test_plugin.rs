@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, plugin};
+use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, curve_points, curve_text, plugin};
 use filmcraft_ofx::{LoadReport, load_path};
 
 type Px = [f32; 4];
@@ -59,6 +59,7 @@ fn defaults(p: &dyn EffectPlugin, set: &[(&str, &[f64])]) -> (Vec<f64>, Vec<Stri
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
             PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Curve { default, .. } => texts.push(curve_text(default)),
         }
     }
     (flat, texts)
@@ -131,6 +132,7 @@ fn all_effects_register() {
         ("org.filmcraft.test.Border", "filter"),
         ("org.filmcraft.test.Mix", "general"),
         ("org.filmcraft.test.AllParams", "filter"),
+        ("org.filmcraft.test.Curves", "filter"),
     ] {
         let e = r.loaded.iter().find(|e| e.ofx_id == ofx_id).unwrap_or_else(|| panic!("{ofx_id} missing from {:?}", r.loaded));
         assert_eq!(e.id, ofx_id.to_lowercase(), "effect id");
@@ -166,6 +168,38 @@ fn param_kinds() {
     let px: Vec<Px> = (0..12).map(|i| [i as f32 / 12.0, 0.5, 0.25, 1.0]).collect();
     let (.., out) = run(&*p, 4, 3, &px, &[], &FakeHost::default());
     assert!(out.iter().zip(&px).all(|(a, b)| close(*a, *b)));
+}
+
+#[test]
+fn curves_reach_the_plug_in() {
+    let Some(p) = effect("org.filmcraft.test.Curves") else { return };
+    let shown: Vec<_> = p.manifest().params.iter().map(|q| (q.id.as_str(), q.name.as_str(), q.kind.clone())).collect();
+    let curve = |default: &[[f64; 2]], values| PluginParamKind::Curve { default: default.to_vec(), range: [0.0, 2.0], values, red: None };
+    let (red, green) = (curve(&[[0.0, 0.0], [2.0, 2.0]], [0.0, 2.0]), curve(&[[0.5, 1.0], [1.5, 1.0]], [0.0, 2.0]));
+    assert_eq!(shown, [("curves_0", "Curves Red", red), ("curves_1", "Curves Green", green)]);
+
+    let render = |texts: &[String]| {
+        let mut px = [[0.25, 0.5, 0.75, 1.0]];
+        let mut frame = PluginFrame { width: 1, height: 1, pixels: &mut px, scale: 1.0, origin: [0.0; 2], layer_size: [1.0; 2] };
+        let params = PluginParams { manifest: p.manifest(), flat: &[], texts };
+        p.render_v2(&mut frame, &params, 1.0, &FakeHost::default()).expect("render");
+        px[0]
+    };
+    let (_, defaults) = defaults(&*p, &[]);
+    assert!(close(render(&defaults), [0.25, 1.0, 0.75, 1.0]));
+    // points in any order; the other curve stays as it was
+    let red = curve_text(&[[2.0, 0.0], [0.0, 2.0]]);
+    assert!(close(render(&[red.clone(), defaults[1].clone()]), [1.75, 1.0, 0.75, 1.0]));
+    // one that can't be read is its default
+    assert!(close(render(&["nonsense".into()]), [0.25, 1.0, 0.75, 1.0]));
+
+    let mut px = [[0.25, 0.5, 0.75, 1.0]];
+    let mut frame = PluginFrame { width: 1, height: 1, pixels: &mut px, scale: 1.0, origin: [0.0; 2], layer_size: [1.0; 2] };
+    let texts = [red.clone(), defaults[1].clone()];
+    let params = PluginParams { manifest: p.manifest(), flat: &[], texts: &texts };
+    let pressed = p.press("button", &mut frame, &params, 1.0, &FakeHost::default()).expect("press");
+    assert_eq!(curve_points(&pressed.texts[1]).unwrap(), [[0.0, 0.0], [1.0, 0.5], [2.0, 2.0]]);
+    assert_eq!(curve_points(&pressed.texts[0]), curve_points(&red));
 }
 
 #[test]

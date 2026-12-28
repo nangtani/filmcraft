@@ -11,7 +11,7 @@ use std::error::Error;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use filmcraft_helper_host::plugin::{PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParamKind, PluginParams, plugin};
+use filmcraft_helper_host::plugin::{PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParamKind, PluginParams, curve_text, plugin};
 
 /// A still picture: the input is the same at every time.
 struct Still {
@@ -75,6 +75,7 @@ fn defaults(m: &PluginManifest, width: f64, height: f64) -> (Vec<f64>, Vec<Strin
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
             PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Curve { default, .. } => texts.push(curve_text(default)),
         }
     }
     (flat, texts)

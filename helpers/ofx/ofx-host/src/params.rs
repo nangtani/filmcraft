@@ -15,15 +15,17 @@
 //! converted between buffer pixels and OFX canonical y-up coordinates for absolute ones. Every
 //! other 2D/3D value (Plain included) maps to one slider per component named `<id>_x`, `_y`,
 //! `_z`. Groups and pages become the `group` path; push buttons, bytes and secret numeric
-//! parameters are not exposed (the plug-in keeps their default).
+//! parameters are not exposed (the plug-in keeps their default). A parametric parameter maps to one
+//! Curve per dimension, named `<id>_0`, `_1`...
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, PoisonError};
 
-use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind};
+use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind, curve_points, curve_text};
 
+use crate::curves::{self, Points};
 use crate::ffi::*;
 use crate::instance::EffectObj;
 use crate::props::{PVal, PropSet, as_double, as_int, as_string};
@@ -52,6 +54,7 @@ pub enum PKind {
     Str,
     Custom,
     Bytes,
+    Parametric,
     Group,
     Page,
     Push,
@@ -74,6 +77,7 @@ impl PKind {
             PT_STRING => PKind::Str,
             PT_CUSTOM => PKind::Custom,
             PT_BYTES => PKind::Bytes,
+            PT_PARAMETRIC => PKind::Parametric,
             PT_GROUP => PKind::Group,
             PT_PAGE => PKind::Page,
             PT_PUSH_BUTTON => PKind::Push,
@@ -97,6 +101,7 @@ impl PKind {
             PKind::Str => PT_STRING,
             PKind::Custom => PT_CUSTOM,
             PKind::Bytes => PT_BYTES,
+            PKind::Parametric => PT_PARAMETRIC,
             PKind::Group => PT_GROUP,
             PKind::Page => PT_PAGE,
             PKind::Push => PT_PUSH_BUTTON,
@@ -212,7 +217,8 @@ impl ParamSet {
         for p in self.lock().iter() {
             let props = p.props.clone();
             props.put_str(P_TYPE, TYPE_PARAMETER_INSTANCE);
-            let value = Mutex::new(initial_value(p.kind, &props));
+            // the default points of a curve are set on the descriptor itself, not in a property
+            let value = Mutex::new(if p.kind == PKind::Parametric { p.values() } else { initial_value(p.kind, &props) });
             out.push(Box::new(ParamObj { magic: PARAM_MAGIC, kind: p.kind, name: p.name.clone(), props, value, edited: AtomicBool::new(false), owner }));
         }
     }
@@ -293,6 +299,14 @@ fn init_props(kind: PKind, name: &str, props: &PropSet, instance: bool) {
             props.put_str(PP_DEFAULT, "");
             props.put_str(PP_STRING_MODE, STRING_SINGLE_LINE);
         }
+        PKind::Parametric => {
+            props.put_int(PP_ANIMATES, 0);
+            props.put_int(PP_PARAMETRIC_DIMENSION, 1);
+            props.put_doubles(PP_PARAMETRIC_RANGE, &[0.0, 1.0]);
+            props.put_int(PP_PARAMETRIC_PERIODIC, 0);
+            props.put(PP_PARAMETRIC_UI_COLOUR, vec![]);
+            props.put(PP_PARAMETRIC_BACKGROUND, vec![PVal::Ptr(0)]);
+        }
         PKind::Group => props.put_int(PP_GROUP_OPEN, 1),
         PKind::Page => props.put(PP_PAGE_CHILD, vec![]),
         PKind::Bytes | PKind::Push => {}
@@ -313,7 +327,8 @@ pub fn initial_value(kind: PKind, props: &PropSet) -> Vec<PVal> {
         PKind::Int2D => ints(2),
         PKind::Int3D => ints(3),
         PKind::Str | PKind::Custom | PKind::StrChoice => vec![PVal::text(&d.first().and_then(as_string).unwrap_or_default())],
-        PKind::Bytes | PKind::Group | PKind::Page | PKind::Push => vec![],
+        // no points yet: the identity (see `curves`)
+        PKind::Bytes | PKind::Parametric | PKind::Group | PKind::Page | PKind::Push => vec![],
     }
 }
 
@@ -332,6 +347,8 @@ pub enum Src {
     Pos { at: usize, with_z: bool, flip: bool },
     /// The `i`-th text.
     Text { at: usize },
+    /// The texts from the `at`-th hold a curve each. One that can't be read is its default.
+    Curves { at: usize, defaults: Vec<Points> },
 }
 
 /// One OFX parameter and where its value comes from.
@@ -379,6 +396,10 @@ impl Bindings {
         for b in &self.items {
             let v = match (&b.src, b.kind) {
                 (Src::Text { at }, _) => vec![PVal::text(texts.get(*at).map(String::as_str).unwrap_or(""))],
+                (Src::Curves { at, defaults }, _) => {
+                    let read = |(i, d): (usize, &Points)| texts.get(at + i).and_then(|t| curve_points(t)).or_else(|| Some(d.clone()));
+                    curves::pack(&defaults.iter().enumerate().map(read).collect::<Vec<_>>())
+                }
                 (Src::Pos { at, with_z, flip }, _) => {
                     let (px, py) = (f(*at), f(*at + 1));
                     let ly = (py - cc.origin[1]) / scale;
@@ -419,6 +440,13 @@ impl Bindings {
             }
         };
         match b.src {
+            Src::Curves { at, .. } => {
+                for (slot, c) in texts.iter_mut().skip(at).zip(curves::unpack(v)) {
+                    if let Some(c) = c {
+                        *slot = curve_text(&c);
+                    }
+                }
+            }
             Src::Text { at } => {
                 if let (Some(slot), Some(s)) = (texts.get_mut(at), v.first().and_then(as_string)) {
                     *slot = s;
@@ -752,6 +780,20 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
                 bindings.items.push(Binding { name: p.name.clone(), kind: p.kind, src: Src::Text { at: texts }, choices: vec![] });
                 texts += 1;
             }
+            PKind::Parametric => {
+                if secret {
+                    continue;
+                }
+                let (defaults, range) = (curves::of(p), curves::range(&p.props));
+                for (i, c) in defaults.iter().enumerate() {
+                    let label = if defaults.len() == 1 { name.clone() } else { format!("{name} {}", dim_label(p, i, &(i + 1).to_string())) };
+                    let kind = PluginParamKind::Curve { default: c.clone(), range, values: curves::shown_values(c), red: curves::red_at(&p.props) };
+                    push(&mut params, &mut used, &format!("{}_{i}", p.name), label, kind, &group);
+                }
+                let n = defaults.len();
+                bindings.items.push(Binding { name: p.name.clone(), kind: p.kind, src: Src::Curves { at: texts, defaults }, choices: vec![] });
+                texts += n;
+            }
             PKind::Bytes | PKind::Group | PKind::Page | PKind::Push => {}
         }
     }
@@ -764,7 +806,7 @@ pub fn flat_width(kind: &PluginParamKind) -> usize {
         PluginParamKind::Point { .. } => 2,
         PluginParamKind::Point3 { .. } => 3,
         PluginParamKind::Color { .. } => 4,
-        PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } => 0,
+        PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } | PluginParamKind::Curve { .. } => 0,
         _ => 1,
     }
 }

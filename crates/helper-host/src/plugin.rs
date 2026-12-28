@@ -11,7 +11,7 @@
 //! * parameters are flattened to `f64`s in declaration order: slider / angle / checkbox (0 or 1)
 //!   / popup (0-based index) take one value, point two (**frame pixels**), colour four (RGBA
 //!   0–1), point3 three (x, y mapped like a point, z as is), layer one (its id, -1 for none);
-//!   text / hidden strings take no slot and are read with [`PluginParams::text`];
+//!   text / hidden strings and curves take no slot and are read with [`PluginParams::text`];
 //! * `time` is layer time in seconds; `scale` is the buffer's pixels per layer pixel;
 //! * rendering must be deterministic and may run on several threads at once.
 //!
@@ -94,6 +94,31 @@ pub enum PluginParamKind {
         #[serde(default)]
         default: String,
     },
+    /// API 2: a curve through control points `[x, y]`, rising in x, in the plug-in's own units. Its
+    /// value is a string ([`curve_text`]), read with [`PluginParams::text`].
+    Curve {
+        default: Vec<[f64; 2]>,
+        /// The first and last x.
+        range: [f64; 2],
+        /// The y at the bottom and at the top of its graph.
+        values: [f64; 2],
+        /// Set when x is a hue, which goes round: the curve goes on from the end of the range at its
+        /// start. The x of red; yellow is a sixth of the range further.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        red: Option<f64>,
+    },
+}
+
+/// The value of a [`PluginParamKind::Curve`] with these control points: `[[x,y],...]`.
+pub fn curve_text(points: &[[f64; 2]]) -> String {
+    serde_json::to_string(points).unwrap_or_default()
+}
+
+/// The control points in the value of a [`PluginParamKind::Curve`], in order of x; `None` when it isn't one.
+pub fn curve_points(text: &str) -> Option<Vec<[f64; 2]>> {
+    let mut points: Vec<[f64; 2]> = serde_json::from_str(text).ok()?;
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    Some(points)
 }
 
 fn hundred() -> f64 {
@@ -116,18 +141,18 @@ impl PluginParamKind {
             PluginParamKind::Point { .. } => 2,
             PluginParamKind::Point3 { .. } => 3,
             PluginParamKind::Color { .. } => 4,
-            PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } => 0,
+            PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } | PluginParamKind::Curve { .. } => 0,
             _ => 1,
         }
     }
     /// Whether the parameter holds a string (it flattens to no `f64`s but one entry of
     /// [`PluginParams::texts`]).
     pub fn is_text(&self) -> bool {
-        matches!(self, PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. })
+        matches!(self, PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. } | PluginParamKind::Curve { .. })
     }
     /// Whether the kind needs plug-in API 2 (WebAssembly plug-ins can't carry it).
     pub fn needs_v2(&self) -> bool {
-        matches!(self, PluginParamKind::Point3 { .. } | PluginParamKind::Layer | PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. })
+        self.is_text() || matches!(self, PluginParamKind::Point3 { .. } | PluginParamKind::Layer)
     }
 }
 
@@ -261,6 +286,11 @@ impl PluginManifest {
                 && default.len() > MAX_TEXT
             {
                 return Err(format!("plug-in `{}`: the default of `{}` is longer than {MAX_TEXT} bytes", self.id, p.id));
+            }
+            if let PluginParamKind::Curve { default, range, values, red } = &p.kind
+                && (!default.iter().chain([range, values]).flatten().chain(red).all(|v| v.is_finite()) || range[0] >= range[1] || values[0] >= values[1])
+            {
+                return Err(format!("plug-in `{}`: curve `{}` needs finite points, a range and values from low to high", self.id, p.id));
             }
             if let PluginParamKind::Slider { default, min, max, slider_min, slider_max, .. } = &p.kind {
                 let (lo, hi) = (slider_min.unwrap_or(*min), slider_max.unwrap_or(*max));

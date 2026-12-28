@@ -3,16 +3,19 @@
 use craft::behavior::{EditEvent, EditEvents, IconId};
 use craft::color_ui::ui::{ColorPopover, PickedColor};
 use craft::font_manager::{Catalog, picker::FontPicker};
+use craft::imaging::ui::curve::CurveDomain;
 use craft::theme::Srgba;
-use craft::ui::buttons::ToggleButton;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::style::DataChannel;
 use craft::ui::text::{FieldLook, NumberField, NumberFit, TextField};
 use filmcraft_project::{ClipId, ParamDef, ParamKind, ParamValue, TransitionId};
 use serde_json::{Value, json};
@@ -40,6 +43,24 @@ pub(crate) enum ParamTarget {
         /// Bound only newly edited axes of an iris centre to the picture.
         bound_center: bool,
     },
+}
+
+/// A curve's row: a graph is too tall for it, so a button opens the graph. Returns the graph's edits.
+fn curve_button(ui: &mut egui::Ui, key: &str, label: &str, target: &ParamTarget, points: &[[f32; 2]], hue: bool) -> Option<EditEvents<Vec<[f32; 2]>>> {
+    let open_id = egui::Id::unique(format!("curve {key} {target:?}"));
+    let mut open = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
+    let button = Button::new(tl!("Edit…")).size(craft::theme::ControlSize::Sm).automation_key(key.to_owned()).show(ui);
+    if button.clicked() {
+        open = !open;
+    }
+    let shown =
+        Popover::new(label.to_owned(), Bind::bound(&mut open)).automation_key(format!("{key}.popover")).opened_by(&button.response).show(ui, |ui, _| {
+            Text::new(label.to_owned()).show(ui);
+            let domain = if hue { CurveDomain::Hue } else { CurveDomain::Tone };
+            crate::panels::lumetri::curve_editor(ui, label, format!("{key}.graph"), points, domain, DataChannel::Luma)
+        });
+    ui.data_mut(|d| d.insert_temp(open_id, open));
+    shown.inner
 }
 
 /// The value cell for `pd` showing `value`.
@@ -323,6 +344,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         }
         (ParamKind::Text, ParamValue::Text(current)) => {
             text_value(app, ui, target, pd.id, label, text_key, current);
+        }
+        (ParamKind::Curve { hue }, ParamValue::Curve(points))
+            if effect.as_ref().is_some_and(|(name, _)| name.starts_with(filmcraft_project::effect::PLUGIN_PREFIX)) =>
+        {
+            if let Some(events) = curve_button(ui, &key, &label, target, points, *hue) {
+                apply(app, target, pd.id, events.map(|v| json!(v)), json!(points));
+            }
         }
         _ => {
             Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);

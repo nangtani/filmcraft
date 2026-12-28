@@ -19,7 +19,8 @@ use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_geom::Vec2;
 use filmcraft_helper_host::client::{turn_id, with_turn_id};
 use filmcraft_helper_host::plugin::{
-    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, TransitionParams, TransitionSpan, plugins,
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, TransitionParams, TransitionSpan,
+    curve_points, curve_text, plugins,
 };
 use filmcraft_project::effect::{PLUGIN_PREFIX, PluginButton, PluginEffect, register_plugin_effects};
 use filmcraft_project::{ClipId, EffectDef, EffectInstance, EffectKind, ItemId, ParamDef, ParamKind, ParamValue, Project, Sequence, TrackItem, Transition};
@@ -191,8 +192,42 @@ fn param_defs(p: &PluginParam, points: &mut Vec<(&'static str, (f64, f64))>) -> 
             vec![xy, z]
         }
         PluginParamKind::Text { default, .. } => vec![def(id, label, ParamKind::Text, ParamValue::Text(default.clone()), false)],
+        PluginParamKind::Curve { default, range, values, red } => {
+            vec![def(id, label, ParamKind::Curve { hue: red.is_some() }, ParamValue::Curve(to_graph(default, *range, *values, *red)), false)]
+        }
         PluginParamKind::Layer | PluginParamKind::Hidden { .. } => Vec::new(),
     }
+}
+
+/// The points of a plug-in's curve as FilmCraft keeps them: `range` and `values`, in the plug-in's units, are 0 to 1,
+/// and a hue curve starts at red.
+fn to_graph(points: &[[f64; 2]], range: [f64; 2], values: [f64; 2], red: Option<f64>) -> Vec<[f32; 2]> {
+    let unit = |v: f64, [a, b]: [f64; 2]| (v - a) / (b - a);
+    let along = |x: f64| red.map_or_else(|| unit(x, range), |red| ((x - red) / (range[1] - range[0])).rem_euclid(1.0));
+    let mut out: Vec<_> = points.iter().map(|p| [along(p[0]) as f32, unit(p[1], values) as f32]).collect();
+    out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    out
+}
+
+/// The inverse of [`to_graph`]. Without points it is what the graph draws then: the diagonal, or for a hue curve
+/// the line in the middle.
+fn from_graph(points: &[[f32; 2]], range: [f64; 2], values: [f64; 2], red: Option<f64>) -> Vec<[f64; 2]> {
+    let points = match points {
+        [] if red.is_some() => &[[0.0, 0.5]][..],
+        [] => &[[0.0, 0.0], [1.0, 1.0]],
+        _ => points,
+    };
+    let place = |v: f32, [a, b]: [f64; 2]| a + f64::from(v) * (b - a);
+    let along = |x: f32| match red {
+        None => place(x, range),
+        Some(red) => {
+            let period = range[1] - range[0];
+            range[0] + (red - range[0] + f64::from(x) * period).rem_euclid(period)
+        }
+    };
+    let mut out: Vec<_> = points.iter().map(|p| [along(p[0]), place(p[1], values)]).collect();
+    out.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    out
 }
 
 /// Where the layer sits in the buffer a plug-in gets.
@@ -252,6 +287,11 @@ fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64
                 Some(ParamValue::Text(s)) => s,
                 _ => default.clone(),
             }),
+            PluginParamKind::Curve { default, range, values, red } => texts.push(match value(&p.id) {
+                // the default exactly as the plug-in has it
+                Some(ParamValue::Curve(c)) if c != to_graph(default, *range, *values, *red) => curve_text(&from_graph(&c, *range, *values, *red)),
+                _ => curve_text(default),
+            }),
         }
     }
     (flat, texts)
@@ -264,11 +304,15 @@ fn changes(m: &PluginManifest, before: (&[f64], &[String]), after: (&[f64], &[St
     let (mut at, mut text) = (0, 0);
     let unplace = |v: f64| (v - f64::from(g.pad)) / g.scale;
     for p in &m.params {
-        if matches!(p.kind, PluginParamKind::Text { .. } | PluginParamKind::Hidden { .. }) {
+        if p.kind.is_text() {
             if let (Some(b), Some(a)) = (before.1.get(text), after.1.get(text))
                 && a != b
             {
-                out.push((p.id.clone(), ParamValue::Text(a.clone())));
+                let value = match &p.kind {
+                    PluginParamKind::Curve { range, values, red, .. } => curve_points(a).map(|c| ParamValue::Curve(to_graph(&c, *range, *values, *red))),
+                    _ => Some(ParamValue::Text(a.clone())),
+                };
+                out.extend(value.map(|v| (p.id.clone(), v)));
             }
             text += 1;
             continue;

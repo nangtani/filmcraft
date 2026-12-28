@@ -280,6 +280,18 @@ pub struct OfxProgressSuite {
     pub progress_end: extern "C" fn(Handle) -> OfxStatus,
 }
 
+/// `OfxParametricParameterSuiteV1`. The last argument that sets a point is a C `bool`.
+#[repr(C)]
+pub struct OfxParametricParameterSuiteV1 {
+    pub get_value: extern "C" fn(Handle, c_int, f64, f64, *mut f64) -> OfxStatus,
+    pub get_n_control_points: extern "C" fn(Handle, c_int, f64, *mut c_int) -> OfxStatus,
+    pub get_nth_control_point: extern "C" fn(Handle, c_int, f64, c_int, *mut f64, *mut f64) -> OfxStatus,
+    pub set_nth_control_point: extern "C" fn(Handle, c_int, f64, c_int, f64, f64, u8) -> OfxStatus,
+    pub add_control_point: extern "C" fn(Handle, c_int, f64, f64, f64, u8) -> OfxStatus,
+    pub delete_control_point: extern "C" fn(Handle, c_int, c_int) -> OfxStatus,
+    pub delete_all_control_points: extern "C" fn(Handle, c_int) -> OfxStatus,
+}
+
 /// `OfxTimeLineSuiteV1`.
 #[repr(C)]
 pub struct OfxTimeLineSuiteV1 {
@@ -419,6 +431,7 @@ pub const SUITE_MESSAGE: &str = "OfxMessageSuite";
 pub const SUITE_INTERACT: &str = "OfxInteractSuite";
 pub const SUITE_PROGRESS: &str = "OfxProgressSuite";
 pub const SUITE_TIMELINE: &str = "OfxTimeLineSuite";
+pub const SUITE_PARAMETRIC: &str = "OfxParametricParameterSuite";
 
 // Core properties.
 pub const P_API_VERSION: &str = "OfxPropAPIVersion";
@@ -572,6 +585,7 @@ pub const PT_INTEGER_3D: &str = "OfxParamTypeInteger3D";
 pub const PT_STRING: &str = "OfxParamTypeString";
 pub const PT_CUSTOM: &str = "OfxParamTypeCustom";
 pub const PT_BYTES: &str = "OfxParamTypeBytes";
+pub const PT_PARAMETRIC: &str = "OfxParamTypeParametric";
 pub const PT_GROUP: &str = "OfxParamTypeGroup";
 pub const PT_PAGE: &str = "OfxParamTypePage";
 pub const PT_PUSH_BUTTON: &str = "OfxParamTypePushButton";
@@ -606,6 +620,11 @@ pub const PP_DISPLAY_MAX: &str = "OfxParamPropDisplayMax";
 pub const PP_INCREMENT: &str = "OfxParamPropIncrement";
 pub const PP_DIGITS: &str = "OfxParamPropDigits";
 pub const PP_DIMENSION_LABEL: &str = "OfxParamPropDimensionLabel";
+pub const PP_PARAMETRIC_DIMENSION: &str = "OfxParamPropParametricDimension";
+pub const PP_PARAMETRIC_RANGE: &str = "OfxParamPropParametricRange";
+pub const PP_PARAMETRIC_PERIODIC: &str = "OfxParamPropParametricIsPeriodic";
+pub const PP_PARAMETRIC_UI_COLOUR: &str = "OfxParamPropParametricUIColour";
+pub const PP_PARAMETRIC_BACKGROUND: &str = "OfxParamPropParametricInteractBackground";
 pub const PP_STRING_MODE: &str = "OfxParamPropStringMode";
 pub const PP_STRING_FILE_PATH_EXISTS: &str = "OfxParamPropStringFilePathExists";
 pub const DOUBLE_TYPE_PLAIN: &str = "OfxParamDoubleTypePlain";
@@ -627,6 +646,7 @@ pub const PH_SUPPORTS_CHOICE_ANIMATION: &str = "OfxParamHostPropSupportsChoiceAn
 pub const PH_SUPPORTS_STR_CHOICE_ANIMATION: &str = "OfxParamHostPropSupportsStrChoiceAnimation";
 pub const PH_SUPPORTS_STR_CHOICE: &str = "OfxParamHostPropSupportsStrChoice";
 pub const PH_SUPPORTS_CUSTOM_INTERACT: &str = "OfxParamHostPropSupportsCustomInteract";
+pub const PH_SUPPORTS_PARAMETRIC_ANIMATION: &str = "OfxParamHostPropSupportsParametricAnimation";
 pub const PH_MAX_PARAMETERS: &str = "OfxParamHostPropMaxParameters";
 pub const PH_MAX_PAGES: &str = "OfxParamHostPropMaxPages";
 pub const PH_PAGE_ROW_COLUMN_COUNT: &str = "OfxParamHostPropPageRowColumnCount";

@@ -62,6 +62,19 @@ A string parameter in the mode `kOfxParamStringIsFilePath` gets a menu of the pr
 beside its text field. Choosing one sets the parameter to the path of its file; for an image sequence that is
 the first picture. The project keeps the path, not the item, so relinking the item does not change it.
 
+## Curves
+
+A parametric parameter is shown in Effect Controls as one curve per dimension, each with a button that
+opens its graph. The curve suite's functions work on the points of that graph, and the value between
+them is the one the graph draws. A curve that goes round (`OfxParamPropParametricIsPeriodic`, a hue)
+does so in both, over a rainbow that starts at red. OpenFX has no property for where red is: with a
+range of 0 to 6 it is taken to be at 1, as in openfx-misc.
+
+OpenFX doesn't say which values a graph shows, so that goes by the plug-in's default: from 0, or its
+lowest value, to 1 or its highest. A flat line has as much room above it as below, and one at 0 is
+between -1 and 1. Curves have no
+keyframes, and the plug-in's own drawing behind them and its colours are not shown.
+
 ## Limits
 
 - Filters and transitions only: no generators or retimers. A plug-in's extra layer inputs are empty.
