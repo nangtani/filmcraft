@@ -132,12 +132,15 @@ impl Server<'_> {
                 Ok((list, errors)) => self.describe(list, errors),
                 Err(message) => self.send(&Reply::Error { message }),
             },
-            Request::Padding { effect, instance, time, scale, layer_size, flat, texts } => {
+            Request::Padding { effect, instance, time, scale, layer_size, flat, texts, frame_rate, frame_range } => {
                 let Some(e) = self.effects.get(&effect).cloned() else {
                     return self.send(&Reply::Error { message: format!("unknown effect `{effect}`") });
                 };
                 let params = PluginParams { manifest: e.manifest(), flat: &flat, texts: &texts };
-                let pixels = e.padding(&params, time, scale, layer_size, instance);
+                let pixels = match frame_rate {
+                    Some(frame_rate) => e.padding_v2(&params, scale, layer_size, &Outline { instance, time, frame_rate, frame_range }),
+                    None => e.padding(&params, time, scale, layer_size, instance),
+                };
                 self.send(&Reply::Padding { pixels })
             }
             Request::Render(r) => match self.render(&r) {
@@ -220,6 +223,38 @@ impl Server<'_> {
     fn read_image(&mut self, at: &ImageRef) -> Option<PluginImage> {
         let pixels = self.exchange.as_mut()?.read(at).ok()?;
         Some(PluginImage { width: at.width, height: at.height, pixels, origin: at.origin, scale: at.scale })
+    }
+}
+
+/// The [`PluginHost`] of a padding question: what FilmCraft says of the clip, and no pictures.
+struct Outline {
+    instance: u64,
+    time: f64,
+    frame_rate: f64,
+    frame_range: Option<(f64, f64)>,
+}
+
+impl PluginHost for Outline {
+    fn input_at(&self, _: f64) -> Option<PluginImage> {
+        None
+    }
+    fn layer_input(&self, _: &str, _: f64) -> Option<PluginImage> {
+        None
+    }
+    fn params_at(&self, _: f64) -> Option<(Vec<f64>, Vec<String>)> {
+        None
+    }
+    fn frame_rate(&self) -> f64 {
+        self.frame_rate
+    }
+    fn time(&self) -> f64 {
+        self.time
+    }
+    fn instance_key(&self) -> u64 {
+        self.instance
+    }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        self.frame_range
     }
 }
 

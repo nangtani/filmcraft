@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 static LIST: Mutex<()> = Mutex::new(());
 
 fn slider(id: &str, default: f64) -> PluginParam {
-    let kind = PluginParamKind::Slider { default, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false };
+    let kind = PluginParamKind::Slider { default, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false, share: None };
     PluginParam { id: id.into(), name: id.into(), group: String::new(), kind }
 }
 
@@ -96,6 +96,42 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
     e.params.get_mut("amount").unwrap().value = ParamValue::Float(1.0);
     crate::effects::apply(&mut img, &e, &context(0.5));
     assert_eq!(failing(&e.effect), None, "it works again");
+}
+
+/// A size the instance doesn't have follows the layer; one it has is sent as it is.
+#[test]
+fn a_size_given_as_a_part_of_the_picture_reaches_the_plugin_in_pixels() {
+    let size = |id: &str, share| {
+        let kind = PluginParamKind::Slider {
+            default: 7.0,
+            min: 0.0,
+            max: 5000.0,
+            slider_min: None,
+            slider_max: None,
+            decimals: 2,
+            integer: false,
+            share: Some(share),
+        };
+        PluginParam { id: id.into(), name: id.into(), group: String::new(), kind }
+    };
+    let m = PluginManifest {
+        api: 2,
+        id: "org.test.sizes".into(),
+        name: "Test Sizes".into(),
+        category: "Test".into(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        params: vec![size("across", Share::Width(0.25)), size("up", Share::Height(0.5)), size("set", Share::Height(0.5))],
+        transition: None,
+        buttons: vec![],
+        notify: vec![],
+    };
+    let made = definition("plugin:org.test.sizes", &m);
+    assert_eq!(made.sizes, [("across", (0.25, 0.0)), ("up", (0.0, 0.5)), ("set", (0.0, 0.5))]);
+    let mut e = filmcraft_project::find_effect("invert").unwrap().instance();
+    e.params.insert("set".into(), filmcraft_project::Param::new(ParamValue::Float(3.0)));
+    assert_eq!(flatten(&m, &e, Tick::ZERO, Grid { pad: 5, scale: 0.5, layer: [320.0, 180.0] }).0, [80.0, 90.0, 3.0]);
 }
 
 #[test]
@@ -200,7 +236,7 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
     let _list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
     let param = |id: &str, kind| PluginParam { id: id.into(), name: id.into(), group: String::new(), kind };
     let mut count = slider("count", 1.0);
-    count.kind = PluginParamKind::Slider { default: 1.0, min: 0.0, max: 10.0, slider_min: None, slider_max: None, decimals: 0, integer: true };
+    count.kind = PluginParamKind::Slider { default: 1.0, min: 0.0, max: 10.0, slider_min: None, slider_max: None, decimals: 0, integer: true, share: None };
     let button = |id: &str, at| filmcraft_helper_host::plugin::PluginButton { id: id.into(), name: id.to_uppercase(), group: String::new(), at };
     let manifest = PluginManifest {
         api: 2,

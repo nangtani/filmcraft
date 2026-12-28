@@ -419,6 +419,11 @@ impl RenderCtx {
         *self.span.get_or_init(|| self.with_host(|h| h.frame_range()).flatten().and_then(|(first, end)| span_frames(first, end, self.fps)))
     }
 
+    /// Say what [`RenderCtx::frame_range`] is, for a context without a host.
+    pub fn set_frame_range(&self, range: Option<(f64, f64)>) {
+        let _ = self.span.set(range);
+    }
+
     /// Where the transition being rendered lies; `None` for any other effect.
     pub fn transition(&self) -> Option<TransitionSpan> {
         *self.transition.get_or_init(|| self.with_host(|h| h.transition()).flatten())

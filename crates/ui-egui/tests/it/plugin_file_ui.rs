@@ -20,7 +20,7 @@ fn a_plugins_file_is_chosen_from_the_project() {
     let text = |id, label| ParamDef { id, label, kind: ParamKind::Text, default: ParamValue::Text(String::new()), animatable: false, group: None };
     let params = vec![text("scene", "Scene Picture"), text("note", "Note")];
     let def = EffectDef { id: EFFECT, name: "File Param", params, ..find_effect("invert").unwrap().clone() };
-    register_plugin_effects(vec![PluginEffect { def, points: vec![], transition_frames: None, buttons: vec![], files: vec!["scene"] }]);
+    register_plugin_effects(vec![PluginEffect { def, points: vec![], sizes: vec![], transition_frames: None, buttons: vec![], files: vec!["scene"] }]);
 
     let (mut session, bars, _) = bars_and_subclip((640, 360), (0, 50), false);
     let project = Arc::make_mut(&mut session.project);

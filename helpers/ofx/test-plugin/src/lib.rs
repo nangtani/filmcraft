@@ -203,6 +203,8 @@ unsafe fn describe_in_context(k: usize, effect: Effect, in_args: Props) -> Statu
                 s.set_int(p, c"OfxParamPropDefault", 0, 4);
                 s.set_int(p, c"OfxParamPropMin", 0, 0);
                 s.set_int(p, c"OfxParamPropMax", 0, 256);
+                // Also grow by the effect's length in frames plus its frame rate.
+                define_param(set, c"OfxParamTypeBoolean", c"timed", c"Timed");
                 // A position the frame grows to, as an effect that moves the picture does.
                 let p = define_param(set, c"OfxParamTypeDouble2D", c"reach", c"Reach");
                 s.set_str(p, c"OfxParamPropDoubleType", 0, c"OfxParamDoubleTypeXYAbsolute");
@@ -260,6 +262,15 @@ unsafe fn describe_all_params(set: ParamSet) {
         let p = define_param(set, c"OfxParamTypeDouble", c"grouped", c"Grouped");
         s.set_dbl(p, c"OfxParamPropDefault", 0, 2.0);
         s.set_str(p, c"OfxParamPropParent", 0, c"group");
+        // Defaults said to be a part of the picture: its width, its height, and neither (the type is plain).
+        for (name, ty, part) in
+            [(c"across", c"OfxParamDoubleTypeX", 0.25), (c"up", c"OfxParamDoubleTypeYAbsolute", 0.5), (c"neither", c"OfxParamDoubleTypePlain", 0.25)]
+        {
+            let p = define_param(set, c"OfxParamTypeDouble", name, name);
+            s.set_str(p, c"OfxParamPropDoubleType", 0, ty);
+            s.set_str(p, c"OfxParamPropDefaultCoordinateSystem", 0, c"OfxParamCoordinatesNormalised");
+            s.set_dbl(p, c"OfxParamPropDefault", 0, part);
+        }
         let page = define_param(set, c"OfxParamTypePage", c"page", c"Main");
         let names = [c"double", c"int", c"bool", c"choice", c"rgba", c"double2d", c"double3d", c"string", c"custom", c"button", c"group"];
         for (i, n) in names.iter().enumerate() {
@@ -412,7 +423,14 @@ unsafe fn border_rod(effect: Effect, in_args: Props, out_args: Props) -> Status 
         if (s.fx.clip_get_region_of_definition)(clip(effect, c"Source"), time, &mut r) != OK {
             return REPLY_DEFAULT;
         }
-        let n = int_param(effect, c"size", time) as f64;
+        let mut n = int_param(effect, c"size", time) as f64;
+        if int_param(effect, c"timed", time) != 0 {
+            let mut p = null_mut();
+            (s.fx.get_property_set)(effect, &mut p);
+            for name in [c"OfxImageEffectInstancePropEffectDuration", c"OfxImageEffectPropFrameRate"] {
+                n += s.get_dbl(p, name, 0).unwrap_or(f64::NAN);
+            }
+        }
         let (mut x, mut y) = (0.0f64, 0.0f64);
         (s.param.get_value_at_time)(param(effect, c"reach"), time, &mut x as *mut f64, &mut y as *mut f64);
         for (i, v) in [(r.x1 - n).min(x), (r.y1 - n).min(y), (r.x2 + n).max(x), (r.y2 + n).max(y)].into_iter().enumerate() {

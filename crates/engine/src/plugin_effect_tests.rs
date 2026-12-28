@@ -12,7 +12,7 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     const SILENT: &str = "plugin:org.example.silent";
     let plugin = |id, transition_frames| {
         let def = EffectDef { id, name: id, params: Vec::new(), ..find_effect("cross_dissolve").unwrap().clone() };
-        PluginEffect { def, points: Vec::new(), transition_frames, buttons: Vec::new(), files: Vec::new() }
+        PluginEffect { def, points: Vec::new(), sizes: Vec::new(), transition_frames, buttons: Vec::new(), files: Vec::new() }
     };
     register_plugin_effects(vec![plugin(SHORT, Some(5)), plugin(SILENT, None)]);
     let mut s = Session::default();
@@ -26,6 +26,31 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     assert_eq!(length(json!({"effect": SHORT, "clip": clip, "edge": "in", "frames": 12})), rate.tick_of(12), "an explicit length wins");
 }
 
+/// A size given as a part of the picture is in the clip's own pixels when the effect is applied and when it is reset.
+#[test]
+fn a_plugin_size_follows_the_clips_picture() {
+    use filmcraft_project::{ParamDef, ParamKind};
+    const EFFECT: &str = "plugin:org.example.size";
+    let kind = ParamKind::Float { min: 0.0, max: 1e6, soft_min: 0.0, soft_max: 100.0, unit: "", decimals: 1 };
+    let size = ParamDef { id: "size", label: "Size", kind, default: ParamValue::Float(480.0), animatable: true, group: None };
+    let def = EffectDef { id: EFFECT, name: "Size", category: &["OFX"], params: vec![size], ..find_effect("invert").unwrap().clone() };
+    let sizes = vec![("size", (0.25, 0.5))];
+    register_plugin_effects(vec![PluginEffect { def, points: vec![], sizes, transition_frames: None, buttons: vec![], files: vec![] }]);
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (clip, media) = s.active_sequence().unwrap().video_tracks[0].items.first().map(|i| (i.id, i.item)).unwrap();
+    let (w, h) = s.project.source_size(media).unwrap();
+    let want = ParamValue::Float(f64::from(w) * 0.25 + f64::from(h) * 0.5);
+    assert_ne!(want, ParamValue::Float(480.0));
+    let value = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effect(EFFECT).unwrap().param("size").unwrap().value.clone();
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": EFFECT})).unwrap();
+    assert_eq!(value(&s), want, "applied");
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": EFFECT, "param": "size", "value": 12.0})).unwrap();
+    assert_eq!(value(&s), ParamValue::Float(12.0));
+    s.execute("effects.resetParam", json!({"clip": clip.0, "effect": EFFECT, "param": "size"})).unwrap();
+    assert_eq!(value(&s), want, "reset");
+}
+
 /// Between two keyframes a plug-in's curve has a shape of its own: a new keyframe, the stopwatch and a preset
 /// take that one. A built-in curve holds, as before.
 #[test]
@@ -35,7 +60,7 @@ fn a_plugin_curve_keeps_its_shape_between_keyframes() {
     let kind = ParamKind::Curve { hue: false };
     let curve = ParamDef { id: "curve", label: "Curve", kind, default: ParamValue::Curve(vec![[0.0, 0.0], [1.0, 1.0]]), animatable: true, group: None };
     let def = EffectDef { id: EFFECT, name: "Curve", category: &["OFX"], params: vec![curve], ..find_effect("invert").unwrap().clone() };
-    register_plugin_effects(vec![PluginEffect { def, points: vec![], transition_frames: None, buttons: vec![], files: vec![] }]);
+    register_plugin_effects(vec![PluginEffect { def, points: vec![], sizes: vec![], transition_frames: None, buttons: vec![], files: vec![] }]);
     let mut s = Session::default();
     s.execute("file.openDemoProject", json!({})).unwrap();
     let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
@@ -96,7 +121,7 @@ fn a_plugin_button_saves_what_it_set_as_one_undo_step() {
         id: id.into(),
         name: id.into(),
         group: String::new(),
-        kind: PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false },
+        kind: PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false, share: None },
     };
     let state = PluginParam { id: "state".into(), name: "state".into(), group: String::new(), kind: PluginParamKind::Hidden { default: String::new() } };
     let manifest = PluginManifest {
@@ -216,7 +241,7 @@ impl EffectPlugin for Presets {
 fn a_plugin_preset_menu_fills_in_the_other_settings_in_the_same_undo_step() {
     use filmcraft_helper_host::plugin::{PluginParam, PluginParamKind, register_plugin};
     let param = |id: &str, kind| PluginParam { id: id.into(), name: id.into(), group: String::new(), kind };
-    let slider = || PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false };
+    let slider = || PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false, share: None };
     let options = ["None", "Low", "High", "Broken"].map(String::from).to_vec();
     let manifest = PluginManifest {
         api: 2,

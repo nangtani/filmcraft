@@ -23,7 +23,7 @@ use std::ffi::c_void;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, PoisonError};
 
-use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind, curve_points, curve_text};
+use filmcraft_helper_host::plugin::{PluginButton, PluginParam, PluginParamKind, Share, curve_points, curve_text};
 
 use crate::curves::{self, Points};
 use crate::ffi::*;
@@ -556,7 +556,25 @@ fn slider(p: &ParamObj, i: usize, integer: bool, default: f64) -> PluginParamKin
     }
     let digits = p.props.int(PP_DIGITS).unwrap_or(2).clamp(0, 9) as u8;
     let decimals = if integer { 0 } else { decimals_for(digits, hi - lo) };
-    PluginParamKind::Slider { default, min, max, slider_min: Some(lo), slider_max: Some(hi), decimals, integer }
+    PluginParamKind::Slider { default, min, max, slider_min: Some(lo), slider_max: Some(hi), decimals, integer, share: None }
+}
+
+/// The slider of a length or place along one axis whose default is a part of the picture's width or height; `None`
+/// for any other number.
+fn share_slider(p: &ParamObj, double_type: &str, default: f64) -> Option<PluginParamKind> {
+    if p.props.str(PP_DEFAULT_COORDINATE_SYSTEM).as_deref() != Some(COORDS_NORMALISED) || !default.is_finite() {
+        return None;
+    }
+    let part = match double_type {
+        DOUBLE_TYPE_X | DOUBLE_TYPE_X_ABSOLUTE => Share::Width(default),
+        DOUBLE_TYPE_Y | DOUBLE_TYPE_Y_ABSOLUTE => Share::Height(default),
+        _ => return None,
+    };
+    let mut kind = slider(p, 0, false, part.of(NOMINAL_PROJECT));
+    if let PluginParamKind::Slider { share, .. } = &mut kind {
+        *share = Some(part);
+    }
+    Some(kind)
 }
 
 /// The plug-in's `digits`, or more when they would leave a slider over `range` fewer than 100
@@ -663,7 +681,11 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
                     continue;
                 }
                 let ty = p.props.str(PP_DOUBLE_TYPE).unwrap_or_default();
-                let kind = if ty == DOUBLE_TYPE_ANGLE { PluginParamKind::Angle { default: d(0) } } else { slider(p, 0, false, d(0)) };
+                let kind = if ty == DOUBLE_TYPE_ANGLE {
+                    PluginParamKind::Angle { default: d(0) }
+                } else {
+                    share_slider(p, &ty, d(0)).unwrap_or_else(|| slider(p, 0, false, d(0)))
+                };
                 push(&mut params, &mut used, &p.name, name, kind, &group);
                 bindings.items.push(Binding { name: p.name.clone(), kind: p.kind, src: Src::Flat { at: flat, n: 1 }, choices: vec![] });
                 flat += 1;

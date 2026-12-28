@@ -540,9 +540,8 @@ impl Helper {
         Ok(c)
     }
 
-    fn padding(&self, effect: &str, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], instance: u64) -> Result<u32, String> {
+    fn padding(&self, req: Request) -> Result<u32, String> {
         let _turn = self.take_turn()?;
-        let req = Request::Padding { effect: effect.to_string(), instance, time, scale, layer_size, flat: params.flat.to_vec(), texts: params.texts.to_vec() };
         match self.with_conn(|c| c.call(&req, render_timeout())) {
             Ok(Reply::Padding { pixels }) => Ok(pixels),
             Ok(Reply::Error { message }) => Err(message),
@@ -705,6 +704,32 @@ impl PluginHost for NoHost {
     }
 }
 
+impl HelperEffect {
+    fn ask_padding(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], instance: u64, host: Option<&dyn PluginHost>) -> u32 {
+        if !self.padding || blocklist::is_blocked(&self.manifest.id) {
+            return 0;
+        }
+        let ask = Request::Padding {
+            effect: self.manifest.id.clone(),
+            instance,
+            time,
+            scale,
+            layer_size,
+            flat: params.flat.to_vec(),
+            texts: params.texts.to_vec(),
+            frame_rate: host.map(|h| h.frame_rate()),
+            frame_range: host.and_then(|h| h.frame_range()),
+        };
+        match self.helper.padding(ask) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("helper effect `{}`: padding: {e}", self.manifest.id);
+                0
+            }
+        }
+    }
+}
+
 impl EffectPlugin for HelperEffect {
     fn manifest(&self) -> &PluginManifest {
         &self.manifest
@@ -719,18 +744,12 @@ impl EffectPlugin for HelperEffect {
     }
 
     fn padding(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], instance_key: u64) -> u32 {
-        if !self.padding || blocklist::is_blocked(&self.manifest.id) {
-            return 0;
-        }
-        match self.helper.padding(&self.manifest.id, params, time, scale, layer_size, instance_key) {
-            Ok(p) => p,
-            Err(e) => {
-                log::warn!("helper effect `{}`: padding: {e}", self.manifest.id);
-                0
-            }
-        }
+        self.ask_padding(params, time, scale, layer_size, instance_key, None)
     }
 
+    fn padding_v2(&self, params: &PluginParams, scale: f64, layer_size: [f64; 2], host: &dyn PluginHost) -> u32 {
+        self.ask_padding(params, host.time(), scale, layer_size, host.instance_key(), Some(host))
+    }
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {
         self.run(None, frame, params, time, host).map(|_| ())
     }

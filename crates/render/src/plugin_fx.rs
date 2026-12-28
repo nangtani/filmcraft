@@ -19,7 +19,7 @@ use filmcraft_color::{linear_to_srgb, srgb_to_linear};
 use filmcraft_geom::Vec2;
 use filmcraft_helper_host::client::{turn_id, with_turn_id};
 use filmcraft_helper_host::plugin::{
-    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, TransitionParams, TransitionSpan,
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginManifest, PluginParam, PluginParamKind, PluginParams, Share, TransitionParams, TransitionSpan,
     curve_points, curve_text, plugins,
 };
 use filmcraft_project::effect::{PLUGIN_PREFIX, PluginButton, PluginEffect, register_plugin_effects};
@@ -142,7 +142,13 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
     });
     let buttons = buttons.collect();
     let files = m.params.iter().filter(|p| matches!(p.kind, PluginParamKind::Text { file: true, .. })).map(|p| leak(&p.id)).collect();
-    PluginEffect { def, points, transition_frames, buttons, files }
+    let share = |p: &PluginParam| match p.kind {
+        PluginParamKind::Slider { share: Some(Share::Width(part)), .. } => Some((leak(&p.id), (part, 0.0))),
+        PluginParamKind::Slider { share: Some(Share::Height(part)), .. } => Some((leak(&p.id), (0.0, part))),
+        _ => None,
+    };
+    let sizes = m.params.iter().filter_map(share).collect();
+    PluginEffect { def, points, sizes, transition_frames, buttons, files }
 }
 
 /// How many definitions [`param_defs`] makes of a parameter.
@@ -163,7 +169,7 @@ fn param_defs(p: &PluginParam, points: &mut Vec<(&'static str, (f64, f64))>) -> 
     let depth = |z| ParamKind::Float { min: -1e6, max: 1e6, soft_min: z - 1000.0, soft_max: z + 1000.0, unit: "", decimals: 2 };
     let auto = || ParamValue::Vec2(Vec2::new(f64::NAN, f64::NAN));
     match &p.kind {
-        PluginParamKind::Slider { default, min, max, slider_min, slider_max, decimals, integer } => {
+        PluginParamKind::Slider { default, min, max, slider_min, slider_max, decimals, integer, .. } => {
             let kind = ParamKind::Float {
                 min: *min,
                 max: *max,
@@ -260,8 +266,8 @@ fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64
     };
     for p in &m.params {
         match &p.kind {
-            PluginParamKind::Slider { default, integer, min, max, .. } => {
-                let v = number(&p.id, *default).clamp(*min, *max);
+            PluginParamKind::Slider { default, integer, min, max, share, .. } => {
+                let v = number(&p.id, share.map_or(*default, |s| s.of(g.layer))).clamp(*min, *max);
                 flat.push(if *integer { v.round() } else { v });
             }
             PluginParamKind::Angle { default } => flat.push(number(&p.id, *default)),
@@ -526,7 +532,8 @@ fn render(img: &mut Image, e: &EffectInstance, cx: &FxCtx, plugin: &dyn EffectPl
 
     let mut grid = Grid { pad: 0, scale, layer: [img.w as f64 / scale, img.h as f64 / scale] };
     let (mut flat, texts) = flatten(manifest, e, cx.t, grid);
-    grid.pad = plugin.padding(&PluginParams { manifest, flat: &flat, texts: &texts }, cx.seconds, scale, grid.layer, key).min(MAX_PADDING);
+    let params = PluginParams { manifest, flat: &flat, texts: &texts };
+    grid.pad = plugin.padding_v2(&params, scale, grid.layer, &Host { e, cx, manifest, grid, key }).min(MAX_PADDING);
     if grid.pad > 0 {
         // points are measured in the padded buffer
         flat = flatten(manifest, e, cx.t, grid).0;

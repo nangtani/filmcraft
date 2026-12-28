@@ -78,6 +78,13 @@ pub struct OfxEffect {
     fps_bits: AtomicU64,
 }
 
+/// The clip's frame rate, and its first and last frame when known.
+#[derive(Clone, Copy)]
+struct Timing {
+    fps: f64,
+    range: Option<(f64, f64)>,
+}
+
 impl OfxEffect {
     pub fn new(manifest: PluginManifest, entry: Arc<PluginEntry>, cfg: Arc<EffectCfg>, desc: Box<EffectObj>, bindings: Bindings, source: String) -> OfxEffect {
         OfxEffect {
@@ -151,9 +158,16 @@ impl OfxEffect {
         self.cfg.clips.iter().find(|c| c.role == ClipRole::Input).map(|c| prefs.comps.get(&c.name).copied().unwrap_or(c.comps)).unwrap_or(Comps::Rgba)
     }
 
+    /// What `host` says of the clip's time.
+    fn timing(host: &dyn PluginHost) -> Timing {
+        let fps = Some(host.frame_rate()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0).clamp(1.0, 1000.0);
+        Timing { fps, range: host.frame_range().and_then(|(first, end)| span_frames(first, end, fps)) }
+    }
+
     /// The padding the plug-in's region of definition needs around a layer of `layer_size`
     /// (layer pixels; 0 when unknown) for the applied effect instance `key`.
-    fn compute_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> i32 {
+    #[allow(clippy::too_many_arguments)]
+    fn compute_pad(&self, params: &PluginParams, time: f64, timing: Timing, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> i32 {
         // a transition fills the frame and has nothing around it
         if self.manifest.transition.is_some() {
             return 0;
@@ -164,6 +178,8 @@ impl OfxEffect {
         params.texts.hash(&mut h);
         time.to_bits().hash(&mut h);
         scale.to_bits().hash(&mut h);
+        timing.fps.to_bits().hash(&mut h);
+        timing.range.map(|(a, b)| [a.to_bits(), b.to_bits()]).hash(&mut h);
         layer_size.iter().chain(&origin).for_each(|v| v.to_bits().hash(&mut h));
         let hash = h.finish();
         let cached = self.pad_cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key).copied();
@@ -172,7 +188,7 @@ impl OfxEffect {
         {
             return p;
         }
-        let pad = self.measure_pad(params, time, scale, layer_size, origin, key).unwrap_or(0);
+        let pad = self.measure_pad(params, time, timing, scale, layer_size, origin, key).unwrap_or(0);
         let mut cache = self.pad_cache.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() >= MAX_KEYS && !cache.contains_key(&key) {
             cache.clear();
@@ -181,13 +197,14 @@ impl OfxEffect {
         pad
     }
 
-    fn measure_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> Option<i32> {
+    #[allow(clippy::too_many_arguments)]
+    fn measure_pad(&self, params: &PluginParams, time: f64, timing: Timing, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> Option<i32> {
         let _serial = self.serialise();
         let inst = self.checkout(key).ok()?;
         let geom = measure_geometry(scale, layer_size);
         let values = self.bindings.decode(params.flat, params.texts, &CoordCtx { origin, ..geom.coord() });
         inst.apply_values(&values);
-        let fps = self.fps();
+        let fps = timing.fps;
         let ctx = Arc::new(RenderCtx::new(
             self.cfg.clone(),
             geom,
@@ -200,6 +217,7 @@ impl OfxEffect {
             inst.prefs.comps.clone(),
             None,
         ));
+        ctx.set_frame_range(timing.range);
         inst.begin(&ctx);
         let default = ctx.input_rod();
         let rod = inst.region_of_definition(time * fps, scale, default);
@@ -212,7 +230,8 @@ impl OfxEffect {
     }
 
     fn render_impl(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: Option<&dyn PluginHost>) -> Result<(), String> {
-        let fps = host.map(|h| h.frame_rate()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0).clamp(1.0, 1000.0);
+        let timing = host.map_or(Timing { fps: 30.0, range: None }, Self::timing);
+        let fps = timing.fps;
         self.fps_bits.store(fps.to_bits(), Ordering::Relaxed);
         let (w, h) = (frame.width as i32, frame.height as i32);
         if w <= 0 || h <= 0 || frame.pixels.len() != (w as usize) * (h as usize) {
@@ -221,7 +240,7 @@ impl OfxEffect {
         let scale = if frame.scale.is_finite() && frame.scale > 0.0 { frame.scale } else { 1.0 };
         let layer = if frame.layer_size[0] > 0.0 && frame.layer_size[1] > 0.0 { frame.layer_size } else { [w as f64 / scale, h as f64 / scale] };
         let key = host.map_or(0, |h| h.instance_key());
-        let pad = if host.is_some() { self.compute_pad(params, time, scale, frame.layer_size, frame.origin, key) } else { 0 };
+        let pad = if host.is_some() { self.compute_pad(params, time, timing, scale, frame.layer_size, frame.origin, key) } else { 0 };
         let mut geom = Geometry { scale, layer, origin: frame.origin, w, h, pad: 0 };
         // the host may have given less room than the plug-in asked for
         geom.pad = pad.min(geom.room());
@@ -253,7 +272,7 @@ impl OfxEffect {
         if !is_button && !self.manifest.notify.iter().any(|id| id == button) {
             return Err(format!("the plug-in has no button `{button}`"));
         }
-        let fps = Some(host.frame_rate()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0).clamp(1.0, 1000.0);
+        let fps = Self::timing(host).fps;
         let (w, h) = (frame.width as i32, frame.height as i32);
         if w <= 0 || h <= 0 || frame.pixels.len() != (w as usize) * (h as usize) {
             return Err("the frame buffer does not match its size".into());
@@ -422,7 +441,13 @@ impl EffectPlugin for OfxEffect {
     }
 
     fn padding(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], instance_key: u64) -> u32 {
-        self.compute_pad(params, time, scale, layer_size, [0.0; 2], instance_key).max(0) as u32
+        // a host that doesn't say: at the rate of the last render
+        let timing = Timing { fps: self.fps(), range: None };
+        self.compute_pad(params, time, timing, scale, layer_size, [0.0; 2], instance_key).max(0) as u32
+    }
+
+    fn padding_v2(&self, params: &PluginParams, scale: f64, layer_size: [f64; 2], host: &dyn PluginHost) -> u32 {
+        self.compute_pad(params, host.time(), Self::timing(host), scale, layer_size, [0.0; 2], host.instance_key()).max(0) as u32
     }
 
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {

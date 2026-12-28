@@ -24,6 +24,9 @@ pub const PLUGIN_NAME: &str = "plugin_name";
 pub struct PluginEffect {
     pub def: EffectDef,
     pub points: Vec<(&'static str, (f64, f64))>,
+    /// Number parameters whose default follows the picture's size: this much of its width plus this much of its
+    /// height. The definition's own default is for where the size isn't known.
+    pub sizes: Vec<(&'static str, (f64, f64))>,
     /// How many frames a new transition lasts when the plug-in asks for a length of its own.
     pub transition_frames: Option<u32>,
     pub buttons: Vec<PluginButton>,
@@ -46,6 +49,7 @@ pub struct PluginButton {
 struct Registered {
     def: &'static EffectDef,
     points: HashMap<&'static str, (f64, f64)>,
+    sizes: Vec<(&'static str, (f64, f64))>,
     transition_frames: Option<u32>,
     buttons: &'static [PluginButton],
     files: Vec<&'static str>,
@@ -59,11 +63,12 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 pub fn register_plugin_effects(effects: Vec<PluginEffect>) -> usize {
     let mut all = PLUGINS.write().unwrap_or_else(PoisonError::into_inner);
     let before = all.len();
-    for PluginEffect { def, points, transition_frames, buttons, files } in effects {
+    for PluginEffect { def, points, sizes, transition_frames, buttons, files } in effects {
         if def.id.starts_with(PLUGIN_PREFIX) && !all.iter().any(|r| r.def.id == def.id) {
             all.push(Registered {
                 def: Box::leak(Box::new(def)),
                 points: points.into_iter().collect(),
+                sizes,
                 transition_frames,
                 buttons: Box::leak(buttons.into_boxed_slice()),
                 files,
@@ -126,6 +131,24 @@ pub(super) fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
     PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == effect)?.points.get(param).copied()
 }
 
+/// The number parameters of the plug-in effect `id` whose default follows the picture's size, with that default for a
+/// picture of `size`.
+pub fn sized_defaults(id: &str, size: (u32, u32)) -> Vec<(&'static str, f64)> {
+    if !id.starts_with(PLUGIN_PREFIX) {
+        return Vec::new();
+    }
+    let all = PLUGINS.read().unwrap_or_else(PoisonError::into_inner);
+    let Some(r) = all.iter().find(|r| r.def.id == id) else { return Vec::new() };
+    let sized = |&(param, (across, down)): &(&'static str, (f64, f64))| {
+        let v = across * f64::from(size.0) + down * f64::from(size.1);
+        match r.def.param(param)?.kind {
+            crate::ParamKind::Float { min, max, .. } => Some((param, v.max(min).min(max))),
+            _ => None,
+        }
+    };
+    r.sizes.iter().filter_map(sized).collect()
+}
+
 /// What to call `e` in the interface: its definition's name, the name a missing plug-in had, or its id.
 pub fn effect_label(e: &EffectInstance) -> &str {
     e.def().map(|d| d.name).or_else(|| missing_plugin(e)).unwrap_or(&e.effect)
@@ -152,18 +175,27 @@ mod tests {
     fn effect(id: &'static str, name: &'static str) -> PluginEffect {
         let at =
             ParamDef { id: "at", label: "At", kind: ParamKind::Point, default: ParamValue::Vec2(Vec2::new(f64::NAN, f64::NAN)), animatable: true, group: None };
+        let kind = ParamKind::Float { min: 0.0, max: 90.0, soft_min: 0.0, soft_max: 90.0, unit: "", decimals: 2 };
+        let size = |id| ParamDef { id, label: id, kind: kind.clone(), default: ParamValue::Float(7.0), animatable: true, group: None };
         let def = EffectDef {
             id,
             name,
             kind: EffectKind::Video,
             category: &["Video Effects", "Test"],
-            params: vec![at],
+            params: vec![at, size("across"), size("up"), size("plain")],
             intrinsic: false,
             accelerated: false,
             float32: true,
             yuv: false,
         };
-        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None, buttons: vec![], files: vec![] }
+        PluginEffect {
+            def,
+            points: vec![("at", (0.25, 0.75))],
+            sizes: vec![("across", (0.25, 0.0)), ("up", (0.0, 0.5))],
+            transition_frames: None,
+            buttons: vec![],
+            files: vec![],
+        }
     }
 
     #[test]
@@ -179,6 +211,14 @@ mod tests {
         crate::resolve_auto_points(&mut e, (400, 200), (400, 200));
         assert_eq!(e.params["at"].value, ParamValue::Vec2(Vec2::new(100.0, 150.0)));
         assert!(missing_plugin(&e).is_none());
+
+        // a size follows the picture, within its limits, until it is set
+        let sizes = |e: &EffectInstance| ["across", "up", "plain"].map(|p| e.params[p].value.as_f64().unwrap());
+        assert_eq!(sizes(&e), [90.0, 90.0, 7.0]);
+        let mut small = find_effect("plugin:test.found").unwrap().instance();
+        small.params.get_mut("up").unwrap().value = ParamValue::Float(3.0);
+        crate::resolve_auto_points(&mut small, (200, 100), (200, 100));
+        assert_eq!(sizes(&small), [50.0, 3.0, 7.0]);
     }
 
     #[test]

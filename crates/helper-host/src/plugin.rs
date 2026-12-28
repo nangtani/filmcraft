@@ -28,6 +28,24 @@ pub const PLUGIN_API_VERSION: u32 = 2;
 /// The most effects one process can register (large suites register a few hundred each).
 pub const MAX_PLUGINS: usize = 4096;
 
+/// A part of the layer's width or height.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Share {
+    Width(f64),
+    Height(f64),
+}
+
+impl Share {
+    /// In pixels, for a layer of `size`.
+    pub fn of(self, size: [f64; 2]) -> f64 {
+        match self {
+            Share::Width(part) => part * size[0],
+            Share::Height(part) => part * size[1],
+        }
+    }
+}
+
 /// A plug-in parameter's kind, default and range.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -48,6 +66,10 @@ pub enum PluginParamKind {
         /// Whole numbers (API 2; integer parameters): shown with 0 decimals.
         #[serde(default)]
         integer: bool,
+        /// The default as a part of the layer's size, for a length or place in layer pixels. It counts instead of
+        /// `default`, which is there for hosts that don't know it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        share: Option<Share>,
     },
     Angle {
         #[serde(default)]
@@ -498,6 +520,11 @@ pub trait EffectPlugin: Send + Sync {
     /// Where the plug-in came from (a file path, `built-in`…), for listings.
     fn source(&self) -> String {
         "built-in".into()
+    }
+    /// API 2: [`EffectPlugin::padding`] with host services, for a region that depends on the clip's length or
+    /// frame rate. The host has no pictures to give here. The default calls `padding`.
+    fn padding_v2(&self, params: &PluginParams, scale: f64, layer_size: [f64; 2], host: &dyn PluginHost) -> u32 {
+        self.padding(params, host.time(), scale, layer_size, host.instance_key())
     }
     /// API 2: transparent pixels to add on every side of the buffer before rendering (glows,
     /// blurs, regions of definition larger than the input), in buffer pixels. `layer_size` is

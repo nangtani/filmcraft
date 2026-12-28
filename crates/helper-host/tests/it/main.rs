@@ -32,7 +32,7 @@ fn amount() -> PluginParam {
         id: "amount".into(),
         name: "Amount".into(),
         group: String::new(),
-        kind: PluginParamKind::Slider { default: 1.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false },
+        kind: PluginParamKind::Slider { default: 1.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false, share: None },
     }
 }
 
@@ -51,6 +51,8 @@ enum Kind {
     /// Asks for the parameters before 0 (an answer far larger than a pipe holds), then never
     /// reads it or answers.
     Hang,
+    /// Asks for as many pixels of padding as the host says the clip has frames, or 1.
+    Timed,
     /// Writes a long line of bytes that aren't UTF-8 to stderr, then more, then inverts.
     Noisy,
 }
@@ -70,6 +72,13 @@ impl EffectPlugin for Fake {
     fn padding(&self, _: &PluginParams, _: f64, _: f64, _: [f64; 2], _: u64) -> u32 {
         if self.kind == Kind::Pad { 3 } else { 0 }
     }
+    fn padding_v2(&self, params: &PluginParams, scale: f64, layer_size: [f64; 2], host: &dyn PluginHost) -> u32 {
+        match (self.kind, host.frame_range()) {
+            (Kind::Timed, Some((first, end))) => ((end - first) * host.frame_rate()) as u32,
+            (Kind::Timed, None) => 1,
+            _ => self.padding(params, host.time(), scale, layer_size, host.instance_key()),
+        }
+    }
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, _time: f64, host: &dyn PluginHost) -> Result<(), String> {
         match self.kind {
             Kind::Invert => {
@@ -80,7 +89,7 @@ impl EffectPlugin for Fake {
                     }
                 }
             }
-            Kind::Pad => frame.pixels.iter_mut().for_each(|p| *p = [3.0, 0.0, 0.0, 1.0]),
+            Kind::Pad | Kind::Timed => frame.pixels.iter_mut().for_each(|p| *p = [3.0, 0.0, 0.0, 1.0]),
             Kind::Echo => {
                 if host.param_key_times("amount") != [-0.125, 0.375, 0.9] || !host.param_key_times("unknown").is_empty() {
                     return Err("incorrect parameter keyframe times".into());
@@ -123,11 +132,18 @@ impl Provider for FakeProvider {
         "Fake".into()
     }
     fn effects(&mut self) -> (Vec<Arc<dyn EffectPlugin>>, Vec<String>) {
-        let v: Vec<Arc<dyn EffectPlugin>> =
-            [("invert", Kind::Invert), ("pad", Kind::Pad), ("echo", Kind::Echo), ("crash", Kind::Crash), ("hang", Kind::Hang), ("noisy", Kind::Noisy)]
-                .into_iter()
-                .map(|(n, kind)| Arc::new(Fake { m: manifest(&format!("org.test.helper.{n}"), vec![amount()]), kind }) as Arc<dyn EffectPlugin>)
-                .collect();
+        let v: Vec<Arc<dyn EffectPlugin>> = [
+            ("invert", Kind::Invert),
+            ("pad", Kind::Pad),
+            ("echo", Kind::Echo),
+            ("crash", Kind::Crash),
+            ("hang", Kind::Hang),
+            ("noisy", Kind::Noisy),
+            ("timed", Kind::Timed),
+        ]
+        .into_iter()
+        .map(|(n, kind)| Arc::new(Fake { m: manifest(&format!("org.test.helper.{n}"), vec![amount()]), kind }) as Arc<dyn EffectPlugin>)
+        .collect();
         (v, vec!["fake helper: a warning".into()])
     }
 }
@@ -162,6 +178,9 @@ impl PluginHost for TestHost {
         }
         Some((vec![0.25], vec![]))
     }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        Some((0.0, 2.0))
+    }
     fn param_key_times(&self, id: &str) -> Vec<f64> {
         if id == "amount" { vec![-0.125, 0.375, 0.9] } else { Vec::new() }
     }
@@ -182,7 +201,7 @@ fn render(id: &str, pixels: &mut Vec<[f32; 4]>, w: u32, h: u32, amount: f64, nes
     let m = p.manifest().clone();
     let params = PluginParams { manifest: &m, flat: &[amount], texts: &[] };
     let host = TestHost { w, h, nest };
-    let pad = p.padding(&params, 1.0, 1.0, [w as f64, h as f64], 7);
+    let pad = p.padding_v2(&params, 1.0, [w as f64, h as f64], &host);
     let (w, h) = (w + 2 * pad, h + 2 * pad);
     pixels.resize((w * h) as usize, [0.0; 4]);
     let mut f = PluginFrame { width: w, height: h, pixels, scale: 1.0, origin: [pad as f64; 2], layer_size: [w as f64, h as f64] };
@@ -206,7 +225,7 @@ fn run_checks() -> bool {
     // Discovery + describe.
     let r = filmcraft_helper_host::scan_paths(std::slice::from_ref(&exe), false);
     let loaded = r["loaded"].as_array().map_or(0, Vec::len);
-    all &= check("scan registers the helper's effects", loaded == 6, &r);
+    all &= check("scan registers the helper's effects", loaded == 7, &r);
     all &= check("helper warnings are reported", r["errors"].to_string().contains("a warning"), &r);
     all &= check(
         "a second scan doesn't start it twice",
@@ -231,6 +250,11 @@ fn run_checks() -> bool {
     let mut px = vec![[0.0; 4]; 4];
     let r = render("org.test.helper.pad", &mut px, 2, 2, 1.0, false);
     all &= check("padding grows the frame", r.is_ok() && px.len() == 64 && px[0][0] == 3.0, (&r, px.len()));
+
+    // 2 s at the 10 fps the host says.
+    let mut px = vec![[0.0; 4]; 4];
+    let r = render("org.test.helper.timed", &mut px, 2, 2, 1.0, false);
+    all &= check("the padding question tells the clip's length and rate", r.is_ok() && px.len() == 42 * 42, (&r, px.len()));
 
     // Callbacks: the input at another time and parameters at another time.
     let mut px = vec![[0.0; 4]; 4];

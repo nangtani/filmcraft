@@ -20,7 +20,7 @@ pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS
 mod plugin;
 pub use plugin::{
     PLUGIN_NAME, PLUGIN_PREFIX, PluginButton, PluginEffect, all_effect_defs, effect_label, is_file_param, missing_plugin, plugin_buttons, plugin_effect_defs,
-    plugin_effects_revision, preferred_transition_frames, register_plugin_effects,
+    plugin_effects_revision, preferred_transition_frames, register_plugin_effects, sized_defaults,
 };
 
 mod vfx;

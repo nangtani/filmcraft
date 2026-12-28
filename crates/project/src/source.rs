@@ -5,6 +5,20 @@ use super::{BTreeMap, ClipId, EffectInstance, FrameRate, ItemId, ParamValue, Pro
 /// Resolve NaN "auto" point defaults (frame centre / source centre) in an effect instance.
 pub fn resolve_auto_points(e: &mut EffectInstance, frame: (u32, u32), source: (u32, u32)) {
     resolve_auto_points_sized(e, Some(frame), Some(source));
+    resolve_sizes(e, frame);
+}
+
+/// Give a new plug-in effect the sizes that follow the picture's. One that is set or animated stays.
+fn resolve_sizes(e: &mut EffectInstance, frame: (u32, u32)) {
+    for (id, size) in effect::sized_defaults(&e.effect, frame) {
+        let default = e.def().and_then(|d| d.param(id)).map(|d| d.default.clone());
+        if let Some(p) = e.params.get_mut(id)
+            && p.keyframes.is_empty()
+            && Some(&p.value) == default.as_ref()
+        {
+            p.value = ParamValue::Float(size);
+        }
+    }
 }
 
 /// [`resolve_auto_points`] for the points measured in the frame only: `anchor`, measured in the

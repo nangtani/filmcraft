@@ -821,6 +821,9 @@ fn resolve_new_points(effects: &mut [EffectInstance], frame: (u32, u32), source:
         for p in def.params.iter().filter(|p| matches!(p.default, ParamValue::Vec2(_))) {
             e.params.entry(p.id.to_string()).or_insert_with(|| Param::new(p.default.clone()));
         }
+        for (id, size) in filmcraft_project::effect::sized_defaults(&e.effect, source) {
+            e.params.entry(id.to_string()).or_insert_with(|| Param::new(ParamValue::Float(size)));
+        }
         let intrinsic = def.intrinsic;
         filmcraft_project::resolve_frame_auto_points(e, if intrinsic { frame } else { source });
     }

@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use filmcraft_helper_host::plugin::{EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, curve_points, curve_text, plugin};
+use filmcraft_helper_host::plugin::{
+    EffectPlugin, PluginFrame, PluginHost, PluginImage, PluginParamKind, PluginParams, Share, curve_points, curve_text, plugin,
+};
 use filmcraft_ofx::{LoadReport, load_path};
 
 type Px = [f32; 4];
@@ -161,6 +163,13 @@ fn param_kinds() {
     assert!(matches!(kind("double3d_x"), PluginParamKind::Slider { default, integer: false, .. } if default == 1.0));
     assert!(matches!(kind("double3d_y"), PluginParamKind::Slider { default, integer: false, .. } if default == 2.0));
     assert!(matches!(kind("double3d_z"), PluginParamKind::Slider { default, integer: false, .. } if default == 3.0));
+    let share = |n: &str| match kind(n) {
+        PluginParamKind::Slider { default, share, .. } => (default, share),
+        other => panic!("{n}: {other:?}"),
+    };
+    assert_eq!(share("across"), (480.0, Some(Share::Width(0.25))));
+    assert_eq!(share("up"), (540.0, Some(Share::Height(0.5))));
+    assert_eq!(share("neither"), (0.25, None));
     assert!(matches!(kind("string"), PluginParamKind::Text { ref default, file: false } if default == "hello"));
     assert!(matches!(kind("file"), PluginParamKind::Text { file: true, .. }));
     assert!(matches!(kind("custom"), PluginParamKind::Hidden { ref default } if default == "opaque-data"));

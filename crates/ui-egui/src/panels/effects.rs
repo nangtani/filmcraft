@@ -517,7 +517,7 @@ mod tests {
             let plugin = |id: &'static str, name, like: &str| {
                 let category: &[&str] = if id.contains("nangtani") { &["nangtani"] } else { &["OFX"] };
                 let def = filmcraft_project::EffectDef { id, name, category, params: Vec::new(), ..find_effect(like).unwrap().clone() };
-                PluginEffect { def, points: Vec::new(), transition_frames: None, buttons: Vec::new(), files: Vec::new() }
+                PluginEffect { def, points: Vec::new(), sizes: Vec::new(), transition_frames: None, buttons: Vec::new(), files: Vec::new() }
             };
             register_plugin_effects(vec![
                 plugin("plugin:org.example.tape", "Tape", "crop"),

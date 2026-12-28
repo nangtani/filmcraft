@@ -116,6 +116,9 @@ impl PluginHost for Host {
     fn instance_key(&self) -> u64 {
         11
     }
+    fn frame_range(&self) -> Option<(f64, f64)> {
+        Some((0.0, 3.0))
+    }
 }
 
 const TIME: f64 = 1.0;
@@ -130,7 +133,7 @@ fn run(id: &str, w: u32, h: u32, layer: &[Px], set: &[(&str, &[f64])], host: &Ho
 fn run_within(id: &str, w: u32, h: u32, layer: &[Px], set: &[(&str, &[f64])], host: &Host, most: u32) -> Result<(u32, u32, Vec<Px>), String> {
     let p = effect(id);
     let (mut flat, texts) = defaults(&*p, set);
-    let pad = p.padding(&PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts }, TIME, 1.0, [w as f64, h as f64], host.instance_key()).min(most);
+    let pad = p.padding_v2(&PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts }, 1.0, [w as f64, h as f64], host).min(most);
     // points are measured in the padded buffer
     let mut at = 0;
     for q in &p.manifest().params {
@@ -236,6 +239,20 @@ fn border_grows_the_frame() {
     }
     assert!(close(at(pad, pad), [0.0, 1.0, 0.0, 1.0]), "{:?}", at(pad, pad));
     assert!(close(at(pad + w - 1, pad + h - 1), [0.0, 1.0, 0.0, 1.0]));
+}
+
+/// The area is asked for before the first render, and must be the one the render uses.
+#[test]
+fn the_area_of_an_effect_can_depend_on_the_clips_length_and_rate() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    let green = vec![[0.0, 1.0, 0.0, 1.0]; 24];
+    let (.., pad, out) = run(BORDER, 6, 4, &green, &[("size", &[0.0]), ("timed", &[1.0])], &host(6, 4)).expect("render");
+    // 3 s at 10 fps: 30 frames
+    assert_eq!(pad, 30 + 10);
+    assert!(close(out[0], [1.0, 0.0, 0.0, 1.0]), "the edge is {:?}", out[0]);
 }
 
 /// The render works out the padding again, from points that are measured in the padded buffer.

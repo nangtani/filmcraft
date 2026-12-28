@@ -104,7 +104,20 @@ pub enum Request {
     /// new ones).
     Load { path: String },
     /// Transparent pixels to add around the buffer before [`Request::Render`] → [`Reply::Padding`].
-    Padding { effect: String, instance: u64, time: f64, scale: f64, layer_size: [f64; 2], flat: Vec<f64>, texts: Vec<String> },
+    Padding {
+        effect: String,
+        instance: u64,
+        time: f64,
+        scale: f64,
+        layer_size: [f64; 2],
+        flat: Vec<f64>,
+        texts: Vec<String>,
+        /// As in [`RenderRequest`]; missing from hosts that don't say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_rate: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frame_range: Option<(f64, f64)>,
+    },
     /// Render → callbacks ([`Reply::InputAt`], ...) answered with [`Request::Image`] /
     /// [`Request::Params`], then [`Reply::Done`] or [`Reply::Error`].
     Render(RenderRequest),
