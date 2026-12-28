@@ -123,9 +123,14 @@ const TIME: f64 = 1.0;
 /// Renders a `w`×`h` layer the way the engine does: pad by `padding()` on every side, then
 /// `render_v2`. Returns the padded width, the padding and the pixels.
 fn run(id: &str, w: u32, h: u32, layer: &[Px], set: &[(&str, &[f64])], host: &Host) -> Result<(u32, u32, Vec<Px>), String> {
+    run_within(id, w, h, layer, set, host, u32::MAX)
+}
+
+/// [`run`] on a host that gives at most `most` pixels of padding.
+fn run_within(id: &str, w: u32, h: u32, layer: &[Px], set: &[(&str, &[f64])], host: &Host, most: u32) -> Result<(u32, u32, Vec<Px>), String> {
     let p = effect(id);
     let (mut flat, texts) = defaults(&*p, set);
-    let pad = p.padding(&PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts }, TIME, 1.0, [w as f64, h as f64], host.instance_key());
+    let pad = p.padding(&PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts }, TIME, 1.0, [w as f64, h as f64], host.instance_key()).min(most);
     // points are measured in the padded buffer
     let mut at = 0;
     for q in &p.manifest().params {
@@ -251,6 +256,30 @@ fn padding_for_a_point_does_not_crop_the_picture() {
             assert!(close(at(x, y), [0.0, 1.0, 0.0, 1.0]), "({x},{y}) = {:?}", at(x, y));
         }
         assert!(close(at(w, y), [1.0, 0.0, 0.0, 1.0]), "right of the layer: {:?}", at(w, y));
+    }
+}
+
+/// The host may give less room than the effect asked for.
+#[test]
+fn less_padding_than_asked_for_does_not_lose_the_picture() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    let (w, h) = (6, 4);
+    let green = vec![[0.0, 1.0, 0.0, 1.0]; (w * h) as usize];
+    // The point is 34 pixels to the right of the layer.
+    let set: [(&str, &[f64]); 2] = [("size", &[0.0]), ("reach", &[40.0, 2.0])];
+    for most in [8, 1, 0] {
+        let (fw, pad, out) = run_within(BORDER, w, h, &green, &set, &host(w, h), most).expect("render");
+        assert_eq!(pad, most);
+        for y in 0..h {
+            for x in 0..w + pad {
+                let got = out[((y + pad) * fw + x + pad) as usize];
+                let want = if x < w { [0.0, 1.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0, 1.0] };
+                assert!(close(got, want), "({x},{y}) with {most} pixels of padding = {got:?}");
+            }
+        }
     }
 }
 

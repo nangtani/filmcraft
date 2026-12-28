@@ -221,8 +221,10 @@ impl OfxEffect {
         let scale = if frame.scale.is_finite() && frame.scale > 0.0 { frame.scale } else { 1.0 };
         let layer = if frame.layer_size[0] > 0.0 && frame.layer_size[1] > 0.0 { frame.layer_size } else { [w as f64 / scale, h as f64 / scale] };
         let key = host.map_or(0, |h| h.instance_key());
-        let pad = if host.is_some() { self.compute_pad(params, time, scale, frame.layer_size, frame.origin, key).min(w / 2).min(h / 2) } else { 0 };
-        let geom = Geometry { scale, layer, origin: frame.origin, w, h, pad };
+        let pad = if host.is_some() { self.compute_pad(params, time, scale, frame.layer_size, frame.origin, key) } else { 0 };
+        let mut geom = Geometry { scale, layer, origin: frame.origin, w, h, pad: 0 };
+        // the host may have given less room than the plug-in asked for
+        geom.pad = pad.min(geom.room());
 
         let _serial = self.serialise();
         let mut inst = self.checkout(key)?;

@@ -268,6 +268,12 @@ impl Geometry {
         self.rect_for(self.w, self.h, self.origin)
     }
 
+    /// The room there is around the layer on every side of the buffer.
+    pub fn room(&self) -> i32 {
+        let (b, w) = (self.bounds(), (self.layer[0] * self.scale).round() as i32);
+        (-b.x1).min(b.x2 - w).min(-b.y1).min(b.y2 - self.hs()).max(0)
+    }
+
     /// The buffer minus the padding the host added for this effect.
     pub fn src_rect(&self) -> OfxRectI {
         let b = self.bounds();
