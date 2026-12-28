@@ -27,6 +27,8 @@ pub struct PluginEffect {
     /// How many frames a new transition lasts when the plug-in asks for a length of its own.
     pub transition_frames: Option<u32>,
     pub buttons: Vec<PluginButton>,
+    /// The text parameters that hold the path of a file.
+    pub files: Vec<&'static str>,
 }
 
 /// A button among a plug-in effect's parameters. It has no value of its own: pressing it
@@ -46,6 +48,7 @@ struct Registered {
     points: HashMap<&'static str, (f64, f64)>,
     transition_frames: Option<u32>,
     buttons: &'static [PluginButton],
+    files: Vec<&'static str>,
 }
 
 static PLUGINS: RwLock<Vec<Registered>> = RwLock::new(Vec::new());
@@ -56,13 +59,14 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 pub fn register_plugin_effects(effects: Vec<PluginEffect>) -> usize {
     let mut all = PLUGINS.write().unwrap_or_else(PoisonError::into_inner);
     let before = all.len();
-    for PluginEffect { def, points, transition_frames, buttons } in effects {
+    for PluginEffect { def, points, transition_frames, buttons, files } in effects {
         if def.id.starts_with(PLUGIN_PREFIX) && !all.iter().any(|r| r.def.id == def.id) {
             all.push(Registered {
                 def: Box::leak(Box::new(def)),
                 points: points.into_iter().collect(),
                 transition_frames,
                 buttons: Box::leak(buttons.into_boxed_slice()),
+                files,
             });
         }
     }
@@ -90,6 +94,12 @@ pub fn plugin_buttons(id: &str) -> &'static [PluginButton] {
         return &[];
     }
     PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == id).map_or(&[], |r| r.buttons)
+}
+
+/// Whether the text parameter `param` of the plug-in effect `id` holds the path of a file.
+pub fn is_file_param(id: &str, param: &str) -> bool {
+    id.starts_with(PLUGIN_PREFIX)
+        && PLUGINS.read().unwrap_or_else(PoisonError::into_inner).iter().find(|r| r.def.id == id).is_some_and(|r| r.files.contains(&param))
 }
 
 /// The registered plug-in effects, in registration order.
@@ -153,7 +163,7 @@ mod tests {
             float32: true,
             yuv: false,
         };
-        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None, buttons: vec![] }
+        PluginEffect { def, points: vec![("at", (0.25, 0.75))], transition_frames: None, buttons: vec![], files: vec![] }
     }
 
     #[test]

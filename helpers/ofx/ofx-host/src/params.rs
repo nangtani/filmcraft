@@ -740,7 +740,8 @@ pub fn map_params(set: &ParamSet, page_order: &[String], layer_clips: &[String])
             }
             PKind::Str => {
                 let default = dflt.first().and_then(as_string).unwrap_or_default();
-                let kind = if secret { PluginParamKind::Hidden { default } } else { PluginParamKind::Text { default } };
+                let file = p.props.str(PP_STRING_MODE).as_deref() == Some(STRING_FILE_PATH);
+                let kind = if secret { PluginParamKind::Hidden { default } } else { PluginParamKind::Text { default, file } };
                 push(&mut params, &mut used, &p.name, name, kind, &group);
                 bindings.items.push(Binding { name: p.name.clone(), kind: p.kind, src: Src::Text { at: texts }, choices: vec![] });
                 texts += 1;

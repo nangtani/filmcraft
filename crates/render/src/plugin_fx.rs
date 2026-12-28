@@ -132,7 +132,8 @@ fn definition(id: &'static str, m: &PluginManifest) -> PluginEffect {
         at: m.params.iter().take(b.at).map(|p| rows(&p.kind)).sum(),
     });
     let buttons = buttons.collect();
-    PluginEffect { def, points, transition_frames, buttons }
+    let files = m.params.iter().filter(|p| matches!(p.kind, PluginParamKind::Text { file: true, .. })).map(|p| leak(&p.id)).collect();
+    PluginEffect { def, points, transition_frames, buttons, files }
 }
 
 /// How many definitions [`param_defs`] makes of a parameter.
@@ -181,7 +182,7 @@ fn param_defs(p: &PluginParam, points: &mut Vec<(&'static str, (f64, f64))>) -> 
             xy.group = group;
             vec![xy, z]
         }
-        PluginParamKind::Text { default } => vec![def(id, label, ParamKind::Text, ParamValue::Text(default.clone()), false)],
+        PluginParamKind::Text { default, .. } => vec![def(id, label, ParamKind::Text, ParamValue::Text(default.clone()), false)],
         PluginParamKind::Layer | PluginParamKind::Hidden { .. } => Vec::new(),
     }
 }
@@ -239,7 +240,7 @@ fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64
                 None => flat.extend(default),
             },
             PluginParamKind::Layer => flat.push(-1.0),
-            PluginParamKind::Text { default } | PluginParamKind::Hidden { default } => texts.push(match value(&p.id) {
+            PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(match value(&p.id) {
                 Some(ParamValue::Text(s)) => s,
                 _ => default.clone(),
             }),

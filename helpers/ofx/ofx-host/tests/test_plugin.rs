@@ -58,7 +58,7 @@ fn defaults(p: &dyn EffectPlugin, set: &[(&str, &[f64])]) -> (Vec<f64>, Vec<Stri
             PluginParamKind::Color { default } => flat.extend(default),
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
-            PluginParamKind::Text { default } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
         }
     }
     (flat, texts)
@@ -159,7 +159,8 @@ fn param_kinds() {
     assert!(matches!(kind("double3d_x"), PluginParamKind::Slider { default, integer: false, .. } if default == 1.0));
     assert!(matches!(kind("double3d_y"), PluginParamKind::Slider { default, integer: false, .. } if default == 2.0));
     assert!(matches!(kind("double3d_z"), PluginParamKind::Slider { default, integer: false, .. } if default == 3.0));
-    assert!(matches!(kind("string"), PluginParamKind::Text { ref default } if default == "hello"));
+    assert!(matches!(kind("string"), PluginParamKind::Text { ref default, file: false } if default == "hello"));
+    assert!(matches!(kind("file"), PluginParamKind::Text { file: true, .. }));
     assert!(matches!(kind("custom"), PluginParamKind::Hidden { ref default } if default == "opaque-data"));
     // It is a pass-through: rendering with the defaults must not change the image.
     let px: Vec<Px> = (0..12).map(|i| [i as f32 / 12.0, 0.5, 0.25, 1.0]).collect();

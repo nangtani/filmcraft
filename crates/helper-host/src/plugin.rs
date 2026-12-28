@@ -85,6 +85,9 @@ pub enum PluginParamKind {
     Text {
         #[serde(default)]
         default: String,
+        /// The text is the path of a file, so the app can offer the project's files for it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        file: bool,
     },
     /// API 2: a string that is not shown (opaque plug-in data); read with [`PluginParams::text`].
     Hidden {
@@ -254,7 +257,7 @@ impl PluginManifest {
             {
                 return Err(format!("plug-in `{}`: point3 `{}` needs a finite default", self.id, p.id));
             }
-            if let PluginParamKind::Text { default } | PluginParamKind::Hidden { default } = &p.kind
+            if let PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } = &p.kind
                 && default.len() > MAX_TEXT
             {
                 return Err(format!("plug-in `{}`: the default of `{}` is longer than {MAX_TEXT} bytes", self.id, p.id));

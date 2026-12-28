@@ -237,6 +237,8 @@ unsafe fn describe_all_params(set: ParamSet) {
         let p = define_param(set, c"OfxParamTypeString", c"string", c"String");
         s.set_str(p, c"OfxParamPropDefault", 0, c"hello");
         s.set_str(p, c"OfxParamPropStringMode", 0, c"OfxParamStringIsSingleLine");
+        let p = define_param(set, c"OfxParamTypeString", c"file", c"File");
+        s.set_str(p, c"OfxParamPropStringMode", 0, c"OfxParamStringIsFilePath");
         let p = define_param(set, c"OfxParamTypeCustom", c"custom", c"Custom");
         s.set_str(p, c"OfxParamPropDefault", 0, c"opaque-data");
         define_param(set, c"OfxParamTypePushButton", c"button", c"Button");

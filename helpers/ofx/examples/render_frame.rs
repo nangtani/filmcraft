@@ -74,7 +74,7 @@ fn defaults(m: &PluginManifest, width: f64, height: f64) -> (Vec<f64>, Vec<Strin
             PluginParamKind::Color { default } => flat.extend(default),
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
-            PluginParamKind::Text { default } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
         }
     }
     (flat, texts)

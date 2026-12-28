@@ -56,6 +56,12 @@ is done, the result is dropped too. The command is `effects.pressButton`; `effec
 - A transition's buttons are not shown.
 - Buttons that open the plug-in's own window or ask a question can't: a question is answered with yes.
 
+## Files
+
+A string parameter in the mode `kOfxParamStringIsFilePath` gets a menu of the project's pictures and videos
+beside its text field. Choosing one sets the parameter to the path of its file; for an image sequence that is
+the first picture. The project keeps the path, not the item, so relinking the item does not change it.
+
 ## Limits
 
 - Filters and transitions only: no generators or retimers. A plug-in's extra layer inputs are empty.

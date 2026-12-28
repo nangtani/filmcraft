@@ -615,6 +615,7 @@ pub const DOUBLE_TYPE_XY_ABSOLUTE: &str = "OfxParamDoubleTypeXYAbsolute";
 pub const COORDS_CANONICAL: &str = "OfxParamCoordinatesCanonical";
 pub const COORDS_NORMALISED: &str = "OfxParamCoordinatesNormalised";
 pub const STRING_SINGLE_LINE: &str = "OfxParamStringIsSingleLine";
+pub const STRING_FILE_PATH: &str = "OfxParamStringIsFilePath";
 pub const PAGE_SKIP_ROW: &str = "OfxParamPageSkipRow";
 pub const PAGE_SKIP_COLUMN: &str = "OfxParamPageSkipColumn";
 

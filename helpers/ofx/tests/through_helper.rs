@@ -76,7 +76,7 @@ fn defaults(p: &dyn EffectPlugin, set: &[(&str, &[f64])]) -> (Vec<f64>, Vec<Stri
             PluginParamKind::Color { default } => flat.extend(default),
             PluginParamKind::Point3 { default } => flat.extend(default),
             PluginParamKind::Layer => flat.push(-1.0),
-            PluginParamKind::Text { default } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
+            PluginParamKind::Text { default, .. } | PluginParamKind::Hidden { default } => texts.push(default.clone()),
         }
     }
     (flat, texts)
@@ -264,7 +264,7 @@ fn a_button_reads_the_picture_and_returns_only_what_it_set() {
     // canonical (3, 1), y up, in a layer 8 high at half size
     assert_eq!(get("double2d"), [1.5, 3.5]);
     assert_eq!(done.message.as_deref(), Some("measured"));
-    assert_eq!(done.texts, ["pressed", "opaque-data"]);
+    assert_eq!(done.texts, ["pressed", "opaque-data", ""]);
     for id in ["double3d_x", "double3d_y", "double3d_z"] {
         assert_eq!(values(m, &done.flat, id), values(m, &flat, id), "{id} was not set");
     }

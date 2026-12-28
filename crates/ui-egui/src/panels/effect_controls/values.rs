@@ -300,19 +300,72 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 }
             }
         }
-        (ParamKind::Text, ParamValue::Text(current)) => {
-            let events = TextField::new(label, Bind::given(current.clone())).select_on_focus().submits().automation_key(text_key).show(ui).events;
-            for event in events {
-                // a commit that changed nothing (the field lost focus) makes no undo step
-                if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) && event.value() != Some(current) {
-                    apply(app, target, pd.id, event.map(|v| json!(v)).into(), json!(current));
+        (ParamKind::Text, ParamValue::Text(current)) if effect.as_ref().is_some_and(|(name, _)| filmcraft_project::effect::is_file_param(name, pd.id)) => {
+            Row::new().show(ui, |ui, _| {
+                let (selected, files) = project_files(&app.session.project, current);
+                let mut entries: Vec<Entry<String>> =
+                    files.into_iter().map(|(path, name)| Entry::new(path.clone(), name).key(format!("file.{path}"))).collect();
+                if !entries.iter().any(|e| e.value() == Some(&selected)) {
+                    // nothing chosen yet, or a file typed in that the project does not have
+                    let none = if selected.is_empty() { tl!("Choose from Project…") } else { tl!("Not in Project") };
+                    entries.insert(0, Entry::new(selected.clone(), none.to_owned()).key("file.current"));
                 }
-            }
+                let events = Select::new(tlf!("{name} from Project", name = label), Bind::given(selected), &entries)
+                    .look(craft::ui::pickers::SelectLook::Fitted)
+                    .sizing(Sizing::Content)
+                    .size(craft::theme::ControlSize::Sm)
+                    .automation_key(format!("{text_key}.project"))
+                    .show(ui)
+                    .events;
+                apply(app, target, pd.id, events.map(|v| json!(v)), json!(current));
+                text_value(app, ui, target, pd.id, label.clone(), text_key.clone(), current);
+            });
+        }
+        (ParamKind::Text, ParamValue::Text(current)) => {
+            text_value(app, ui, target, pd.id, label, text_key, current);
         }
         _ => {
             Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);
         }
     }
+}
+
+fn text_value(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, param: &str, label: String, key: String, current: &String) {
+    let events = TextField::new(label, Bind::given(current.clone())).select_on_focus().submits().automation_key(key).show(ui).events;
+    for event in events {
+        // a commit that changed nothing (the field lost focus) makes no undo step
+        if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) && event.value() != Some(current) {
+            apply(app, target, param, event.map(|v| json!(v)).into(), json!(current));
+        }
+    }
+}
+
+/// The project's pictures and videos as (path, name), by name, and which path `current` is: the item's own
+/// spelling when it is one of them, else as it was. Items that share a name are told apart by their folder.
+fn project_files(project: &filmcraft_project::Project, current: &str) -> (String, Vec<(String, String)>) {
+    use filmcraft_project::{ItemKind, MediaRef};
+    let mut files: Vec<(String, String)> = Vec::new();
+    for item in project.items.values() {
+        if let ItemKind::Media(m) = &item.kind
+            && let MediaRef::File { path } = &m.media
+            && m.info.has_video()
+            && !files.iter().any(|(p, _)| p == path)
+        {
+            files.push((path.clone(), item.name.clone()));
+        }
+    }
+    files.sort_by_cached_key(|(path, name)| (name.to_lowercase(), path.clone()));
+    let names: Vec<String> = files.iter().map(|(_, name)| name.clone()).collect();
+    for (path, name) in &mut files {
+        if names.iter().filter(|n| *n == name).count() > 1 {
+            let folder = path.rsplit(['/', '\\']).nth(1).unwrap_or_default();
+            *name = format!("{name} ({folder})");
+        }
+    }
+    // a path copied from Windows Explorer has quotes around it
+    let plain = |p: &str| p.trim().trim_matches('"').replace('\\', "/");
+    let selected = files.iter().find(|(p, _)| plain(p) == plain(current)).map_or_else(|| current.to_owned(), |(p, _)| p.clone());
+    (selected, files)
 }
 
 fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: EditEvents<Value>, before: Value) {

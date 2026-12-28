@@ -158,7 +158,7 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
             slider("untouched", 1.0 / 3.0),
             param("tint", PluginParamKind::Color { default: [1.0; 4] }),
             param("layer", PluginParamKind::Layer),
-            param("words", PluginParamKind::Text { default: "as it was".into() }),
+            param("words", PluginParamKind::Text { default: "as it was".into(), file: false }),
             param("state", PluginParamKind::Hidden { default: String::new() }),
         ],
         transition: None,

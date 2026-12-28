@@ -12,7 +12,7 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     const SILENT: &str = "plugin:org.example.silent";
     let plugin = |id, transition_frames| {
         let def = EffectDef { id, name: id, params: Vec::new(), ..find_effect("cross_dissolve").unwrap().clone() };
-        PluginEffect { def, points: Vec::new(), transition_frames, buttons: Vec::new() }
+        PluginEffect { def, points: Vec::new(), transition_frames, buttons: Vec::new(), files: Vec::new() }
     };
     register_plugin_effects(vec![plugin(SHORT, Some(5)), plugin(SILENT, None)]);
     let mut s = Session::default();

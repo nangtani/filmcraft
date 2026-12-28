@@ -571,7 +571,7 @@ mod tests {
         };
         // the second group holds nothing but a button
         let buttons = vec![button("first", None, 0), button("mid", Some("One"), 2), button("only", Some("Two"), 3)];
-        register_plugin_effects(vec![PluginEffect { def, points: Vec::new(), transition_frames: None, buttons }]);
+        register_plugin_effects(vec![PluginEffect { def, points: Vec::new(), transition_frames: None, buttons, files: Vec::new() }]);
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         let mut item = session.active_sequence().unwrap().video_tracks[0].items[0].clone();

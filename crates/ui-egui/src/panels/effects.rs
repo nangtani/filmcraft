@@ -516,7 +516,7 @@ mod tests {
             let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
             let plugin = |id, name, like: &str| {
                 let def = filmcraft_project::EffectDef { id, name, category: &["OFX"], params: Vec::new(), ..find_effect(like).unwrap().clone() };
-                PluginEffect { def, points: Vec::new(), transition_frames: None, buttons: Vec::new() }
+                PluginEffect { def, points: Vec::new(), transition_frames: None, buttons: Vec::new(), files: Vec::new() }
             };
             register_plugin_effects(vec![
                 plugin("plugin:org.example.tape", "Tape", "crop"),
