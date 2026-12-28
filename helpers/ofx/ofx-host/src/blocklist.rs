@@ -62,11 +62,14 @@ struct Marker {
 }
 
 impl Marker {
-    /// The load finished: unlock (closing the file releases the lock) and remove the marker.
+    /// The load finished: empty and remove the marker, then unlock it (by closing the file).
+    /// Another process may have opened it already and lock it next; it must not find a path in it,
+    /// or it would take this load for a crash.
     fn finish(self) {
         let Marker { path, file } = self;
-        drop(file);
+        let _ = file.set_len(0);
         let _ = std::fs::remove_file(path);
+        drop(file);
     }
 }
 
@@ -150,16 +153,18 @@ fn check_and_mark(dir: &Path, bin: &Path, label: &str, owner: u32) -> Result<Opt
 }
 
 /// Markers left by processes that died while loading a binary: blocklist those binaries.
-/// Markers still locked by a live process are left alone.
+/// Markers still locked by a live process are left alone, and so are empty ones: their process is
+/// about to lock and write them, or has just finished.
 fn recover(dir: &Path) {
     for marker in marker_files(dir) {
         let Some(mut file) = take_dead(&marker) else { continue };
         let mut text = String::new();
         let _ = file.read_to_string(&mut text);
-        drop(file);
         let bin = text.lines().next().unwrap_or("").trim_end_matches('\r');
-        if !bin.is_empty()
-            && !is_blocked(dir, bin)
+        if bin.is_empty() {
+            continue;
+        }
+        if !is_blocked(dir, bin)
             && let Ok(mut f) = File::options().create(true).append(true).open(dir.join(LIST))
         {
             let _ = writeln!(f, "{bin}");
@@ -260,6 +265,30 @@ mod tests {
         assert_eq!(markers(&t.0), 1);
         live.finish();
         assert_eq!(markers(&t.0), 0);
+    }
+
+    #[test]
+    fn a_marker_opened_just_before_the_load_finished_blocks_nothing() {
+        let t = TempDir::new("finishing");
+        let m = check_and_mark(&t.0, &bin("Good.ofx"), "Good", 1).unwrap().unwrap();
+        // Process 2 has opened the marker, and gets the lock as soon as process 1 lets go of it.
+        let mut other = File::options().read(true).write(true).open(marker_path(&t.0, 1)).unwrap();
+        m.finish();
+        other.try_lock().unwrap();
+        let mut text = String::new();
+        other.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "", "a finished load must not look like a crash");
+    }
+
+    #[test]
+    fn a_marker_that_is_not_written_yet_is_left_alone() {
+        let t = TempDir::new("starting");
+        let _ = std::fs::create_dir_all(&t.0);
+        // Process 1 has created its marker but not locked it yet.
+        let _ = File::create(marker_path(&t.0, 1));
+        recover(&t.0);
+        assert_eq!(markers(&t.0), 1);
+        assert!(!t.0.join(LIST).exists());
     }
 
     #[test]
