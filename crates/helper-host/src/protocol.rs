@@ -139,7 +139,9 @@ pub struct RemoteEffect {
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Reply {
     /// Answer to [`Request::Hello`]. `loads` lists the file extensions [`Request::Load`] accepts
-    /// (`["ofx"]`), empty when the helper loads nothing on request.
+    /// (`["ofx"]`), empty when the helper loads nothing on request. `frames_open` says that nothing
+    /// will open the frame exchange file by its name again (a helper with worker processes may
+    /// still have to), so on Windows, too, the name can go at once.
     Hello {
         version: u32,
         name: String,
@@ -147,6 +149,8 @@ pub enum Reply {
         helper_version: String,
         #[serde(default)]
         loads: Vec<String>,
+        #[serde(default)]
+        frames_open: bool,
     },
     Effects {
         effects: Vec<RemoteEffect>,

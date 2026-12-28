@@ -63,10 +63,11 @@ impl Exchange {
     }
 
     /// Remove the file's name once both sides have it open (the open file stays usable), so
-    /// nothing is left behind if either side dies. Windows refuses while a helper has the file
-    /// open without delete sharing; it is then removed when this side is dropped.
-    pub fn unlink(&mut self) {
-        if self.owned && std::fs::remove_file(&self.path).is_ok() {
+    /// nothing is left behind if either side dies. On Unix a helper can still reach a file without
+    /// a name (`/proc/<pid>/fd`, a second link). On Windows it can't, so there the name stays until
+    /// this side is dropped, unless the helper said it is `done` with it.
+    pub fn unlink(&mut self, done: bool) {
+        if (done || cfg!(unix)) && self.owned && std::fs::remove_file(&self.path).is_ok() {
             self.owned = false;
         }
     }
@@ -221,7 +222,11 @@ mod tests {
         assert!(b.write(&at, &[[0.0; 4]]).is_err(), "size mismatch is an error");
         // Gone from the folder at once, so nothing is left if either side is killed, but still usable.
         let p = a.path().to_path_buf();
-        a.unlink();
+        if cfg!(windows) {
+            a.unlink(false);
+            assert!(p.exists(), "a helper that didn't say it is done may still open it by name");
+        }
+        a.unlink(true);
         assert!(!p.exists());
         let far = ImageRef { offset: 1 << 20, ..at };
         b.write(&far, &[[5.0; 4], [6.0; 4]]).unwrap();

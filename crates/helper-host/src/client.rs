@@ -503,9 +503,11 @@ impl Helper {
         let mut c = Conn { child, input, written, rx, exchange, top: 0, last_used: Instant::now(), generation };
         let frames = c.exchange.path().to_string_lossy().into_owned();
         match c.call(&Request::Hello { version: PROTOCOL_VERSION, frames }, load_timeout()) {
-            Ok(Reply::Hello { version, name, helper_version, loads }) if version == PROTOCOL_VERSION => {
+            Ok(Reply::Hello { version, name, helper_version, loads, frames_open }) if version == PROTOCOL_VERSION => {
                 let mut i = lock(&self.info);
                 (i.name, i.version, i.loads) = (name, helper_version, loads);
+                drop(i);
+                c.exchange.unlink(frames_open);
             }
             Ok(Reply::Hello { version, .. }) => {
                 c.stop();
@@ -524,7 +526,6 @@ impl Helper {
                 return Err(e);
             }
         }
-        c.exchange.unlink();
         // After a restart the new process knows no effects yet: list them again (the first
         // start lists them in `Helper::start`), then load what the user loaded before.
         if generation > 1 && !matches!(c.call(&Request::Describe, load_timeout()), Ok(Reply::Effects { .. })) {
