@@ -241,8 +241,9 @@ impl ClipImage {
         img
     }
 
-    /// Write the image back into an FilmCraft buffer of exactly the image's size. Non-finite
-    /// values become 0; `premultiply` converts straight-alpha output to premultiplied.
+    /// Write the image back into an FilmCraft buffer of exactly the image's size. Values that
+    /// are not a number become 0 and infinite ones [`BRIGHTEST`]; `premultiply` converts
+    /// straight-alpha output to premultiplied.
     pub fn write_rows(&self, dst: &mut [[f32; 4]], premultiply: bool) {
         let (w, h) = (self.width(), self.height());
         if dst.len() != w * h || w == 0 {
@@ -256,21 +257,32 @@ impl ClipImage {
             let j = h - 1 - dy;
             let Some(row) = src.get(j * row_bytes..j * row_bytes + w * px) else { return };
             for (s, d) in row.chunks_exact(px).zip(out.iter_mut()) {
-                let mut p = decode_pixel(s, self.depth, self.comps);
+                let mut p = finite(decode_pixel(s, self.depth, self.comps));
                 if premultiply {
                     p[0] *= p[3];
                     p[1] *= p[3];
                     p[2] *= p[3];
-                }
-                for c in &mut p {
-                    if !c.is_finite() {
-                        *c = 0.0;
-                    }
+                    p = finite(p);
                 }
                 *d = p;
             }
         });
     }
+}
+
+/// What an infinitely bright value becomes: the brightest value of a half float, so that it is still
+/// a number after the colour conversions and blending that follow.
+const BRIGHTEST: f32 = 65504.0;
+
+/// `p` with numbers only; an infinite alpha is opaque, or clear when negative.
+#[inline]
+fn finite(p: [f32; 4]) -> [f32; 4] {
+    let number = |v: f32, most: f32| match v {
+        v if v.is_finite() => v,
+        v if v.is_nan() => 0.0,
+        v => most.copysign(v),
+    };
+    [number(p[0], BRIGHTEST), number(p[1], BRIGHTEST), number(p[2], BRIGHTEST), if p[3] == f32::NEG_INFINITY { 0.0 } else { number(p[3], 1.0) }]
 }
 
 /// An RGBA float pixel as OFX stores it.
@@ -377,4 +389,36 @@ pub fn release_image(h: *mut c_void) -> OfxStatus {
     // the live set exactly once.
     drop(unsafe { Box::from_raw(ptr as *mut ImageObj) });
     K_STAT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn received(p: [f32; 4], premultiply: bool) -> [f32; 4] {
+        let r = OfxRectI { x1: 0, y1: 0, x2: 1, y2: 1 };
+        let mut out = [[0.5; 4]];
+        ClipImage::from_rows(&[p], 1, (0, 0, 1, 1), r, r, Depth::Float, Comps::Rgba).write_rows(&mut out, premultiply);
+        out[0]
+    }
+
+    #[test]
+    fn an_infinitely_bright_pixel_stays_bright() {
+        let inf = f32::INFINITY;
+        for premultiply in [false, true] {
+            assert_eq!(received([inf, -inf, 0.25, 1.0], premultiply), [BRIGHTEST, -BRIGHTEST, 0.25, 1.0]);
+            assert_eq!(received([f32::NAN, 0.5, 1.0, 1.0], premultiply), [0.0, 0.5, 1.0, 1.0]);
+            assert_eq!(received([0.5, 0.5, 0.5, inf], premultiply), [0.5, 0.5, 0.5, 1.0]);
+            assert_eq!(received([0.5, 0.5, 0.5, f32::NAN], premultiply)[3], 0.0);
+        }
+        assert_eq!(received([0.5, 0.5, 0.5, -inf], false)[3], 0.0);
+        assert_eq!(received([0.5, 0.5, 0.5, -0.1], false)[3], -0.1);
+        // straight colour under a clear or half clear pixel
+        assert_eq!(received([inf, 1.0, 1.0, 0.0], true), [0.0; 4]);
+        assert_eq!(received([inf, 1.0, 1.0, 0.5], true), [BRIGHTEST * 0.5, 0.5, 0.5, 0.5]);
+        // a value that is only too large once multiplied
+        assert_eq!(received([f32::MAX, 0.0, 0.0, 4.0], true), [BRIGHTEST, 0.0, 0.0, 4.0]);
+        // bright, but a number: untouched
+        assert_eq!(received([1.0e6, -3.0, 0.0, 1.0], false), [1.0e6, -3.0, 0.0, 1.0]);
+    }
 }
