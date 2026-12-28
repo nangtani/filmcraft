@@ -62,10 +62,11 @@ impl Exchange {
         &self.path
     }
 
-    /// Remove the file's name once both sides have it open (Unix keeps the open file usable),
-    /// so nothing is left behind if either side dies.
+    /// Remove the file's name once both sides have it open (the open file stays usable), so
+    /// nothing is left behind if either side dies. Windows refuses while a helper has the file
+    /// open without delete sharing; it is then removed when this side is dropped.
     pub fn unlink(&mut self) {
-        if cfg!(unix) && self.owned && std::fs::remove_file(&self.path).is_ok() {
+        if self.owned && std::fs::remove_file(&self.path).is_ok() {
             self.owned = false;
         }
     }
@@ -218,10 +219,12 @@ mod tests {
         a.write(&at, &[[0.1, 0.2, 0.3, 0.4], [1.0, 2.0, 3.0, 4.0]]).unwrap();
         assert_eq!(b.read(&at).unwrap()[1], [1.0, 2.0, 3.0, 4.0]);
         assert!(b.write(&at, &[[0.0; 4]]).is_err(), "size mismatch is an error");
+        // Gone from the folder at once, so nothing is left if either side is killed, but still usable.
         let p = a.path().to_path_buf();
         a.unlink();
-        drop(a);
-        drop(b);
         assert!(!p.exists());
+        let far = ImageRef { offset: 1 << 20, ..at };
+        b.write(&far, &[[5.0; 4], [6.0; 4]]).unwrap();
+        assert_eq!(a.read(&far).unwrap(), [[5.0; 4], [6.0; 4]]);
     }
 }
