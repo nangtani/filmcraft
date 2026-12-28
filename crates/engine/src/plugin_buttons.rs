@@ -19,7 +19,7 @@ use crate::{EngineError, Result, Session};
 const COMMAND: &str = "effects.pressButton";
 
 /// The parameters a press set, and what the plug-in tells the user.
-type Outcome = std::result::Result<(Vec<(String, ParamValue)>, Option<String>), String>;
+pub(crate) type Outcome = std::result::Result<(Vec<(String, ParamValue)>, Option<String>), String>;
 
 /// A button being pressed.
 pub struct PendingPress {
@@ -136,7 +136,7 @@ fn press(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn run_button(
+pub(crate) fn run_button(
     project: &filmcraft_project::Project,
     seq: ItemId,
     clip: ClipId,
@@ -150,7 +150,15 @@ fn run_button(
 
 /// The browser build has no plug-ins, so no buttons either.
 #[cfg(target_arch = "wasm32")]
-fn run_button(_: &filmcraft_project::Project, _: ItemId, _: ClipId, _: usize, _: &str, _: Tick, _: &dyn filmcraft_render::SourceProvider) -> Outcome {
+pub(crate) fn run_button(
+    _: &filmcraft_project::Project,
+    _: ItemId,
+    _: ClipId,
+    _: usize,
+    _: &str,
+    _: Tick,
+    _: &dyn filmcraft_render::SourceProvider,
+) -> Outcome {
     Err("plug-ins are not available in the browser build".into())
 }
 

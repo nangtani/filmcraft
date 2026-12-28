@@ -122,7 +122,7 @@ pub struct ParamObj {
     pub name: String,
     pub props: PropSet,
     pub value: Mutex<Vec<PVal>>,
-    /// The plug-in set it while one of its buttons was being pressed.
+    /// The plug-in set it while one of its buttons was being pressed, or in answer to a changed parameter.
     pub edited: AtomicBool,
     /// The effect (descriptor or instance) this parameter belongs to.
     pub owner: *const EffectObj,

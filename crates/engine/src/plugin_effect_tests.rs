@@ -110,6 +110,7 @@ fn a_plugin_button_saves_what_it_set_as_one_undo_step() {
         params: vec![slider("amount"), slider("fail"), state],
         transition: None,
         buttons: vec![PluginButton { id: "measure".into(), name: "Measure It".into(), group: String::new(), at: 1 }],
+        notify: vec![],
     };
     register_plugin(std::sync::Arc::new(Measure(manifest))).unwrap();
     filmcraft_render::plugin_fx::scan_paths(&[]);
@@ -191,6 +192,104 @@ fn a_plugin_button_saves_what_it_set_as_one_undo_step() {
     set(&mut s, "fail", 1.0);
     assert!(press(&mut s, true).unwrap_err().to_string().contains("nothing to measure"));
     assert!(s.execute("effects.pressButton", json!({"clip": clip.0, "effect": ID, "button": "nope"})).is_err());
+}
+
+/// Its menu `preset` sets `amount` and `detail` once `GATE` is open; the last choice fails.
+struct Presets(PluginManifest);
+
+impl EffectPlugin for Presets {
+    fn manifest(&self) -> &PluginManifest {
+        &self.0
+    }
+    fn render(&self, _: &mut PluginFrame, _: &PluginParams, _: f64) -> Result<(), String> {
+        Ok(())
+    }
+    fn press(&self, id: &str, _: &mut PluginFrame, params: &PluginParams, _: f64, _: &dyn PluginHost) -> Result<Pressed, String> {
+        let _open = GATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(id, "preset");
+        let n = params.flat[0];
+        if n == 3.0 { Err("no such preset".into()) } else { Ok(Pressed { flat: vec![n, n / 4.0, n / 2.0], ..Default::default() }) }
+    }
+}
+
+#[test]
+fn a_plugin_preset_menu_fills_in_the_other_settings_in_the_same_undo_step() {
+    use filmcraft_helper_host::plugin::{PluginParam, PluginParamKind, register_plugin};
+    let param = |id: &str, kind| PluginParam { id: id.into(), name: id.into(), group: String::new(), kind };
+    let slider = || PluginParamKind::Slider { default: 0.0, min: 0.0, max: 1.0, slider_min: None, slider_max: None, decimals: 2, integer: false };
+    let options = ["None", "Low", "High", "Broken"].map(String::from).to_vec();
+    let manifest = PluginManifest {
+        api: 2,
+        id: "org.example.presets".into(),
+        name: "Presets".into(),
+        category: "Test".into(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        params: vec![param("preset", PluginParamKind::Popup { options, default: 0 }), param("amount", slider()), param("detail", slider())],
+        transition: None,
+        buttons: vec![],
+        notify: vec!["preset".into()],
+    };
+    register_plugin(std::sync::Arc::new(Presets(manifest))).unwrap();
+    filmcraft_render::plugin_fx::scan_paths(&[]);
+    const ID: &str = "plugin:org.example.presets";
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    s.execute("effects.apply", json!({"clips": [clip.0], "effect": ID})).unwrap();
+    let effect = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().find(|e| e.effect == ID).unwrap().clone();
+    let values = |s: &Session| ["amount", "detail"].map(|id| effect(s).params[id].value.clone());
+    let floats = |a, b| [ParamValue::Float(a), ParamValue::Float(b)];
+    let set = |s: &mut Session, param: &str, value: serde_json::Value, wait: bool| {
+        s.execute("effects.setParam", json!({"clip": clip.0, "effect": ID, "param": param, "value": value, "wait": wait})).unwrap()
+    };
+    let settle = |s: &mut Session| {
+        let start = std::time::Instant::now();
+        while !s.plugin_changes.is_empty() {
+            assert!(start.elapsed().as_secs() < 60, "the plug-in never answered");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            s.poll_persistence();
+        }
+    };
+
+    // one undo step for the menu and what it set, whether waited for or not
+    let (fresh, steps) = (effect(&s), s.history.undo.len());
+    for wait in [true, false] {
+        let out = set(&mut s, "preset", json!("High"), wait);
+        assert_eq!(out.get("plugin").map(|p| &p["changed"]), wait.then_some(&json!(["amount", "detail"])));
+        settle(&mut s);
+        assert_eq!((values(&s), s.history.undo.len()), (floats(0.5, 1.0), steps + 1));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(effect(&s), fresh);
+        s.poll_persistence();
+        assert_eq!(effect(&s), fresh, "undoing the menu does not run it again");
+    }
+    // other parameters are not reported, and neither is the value it has already
+    assert!(set(&mut s, "amount", json!(0.1), true).get("plugin").is_none());
+    assert!(set(&mut s, "preset", json!("None"), true).get("plugin").is_none());
+
+    // what the user changes meanwhile stays, and only the last of two choices counts
+    let closed = GATE.lock().unwrap();
+    set(&mut s, "preset", json!("High"), false);
+    set(&mut s, "preset", json!("Low"), false);
+    set(&mut s, "detail", json!(0.9), false);
+    drop(closed);
+    settle(&mut s);
+    assert_eq!(values(&s), floats(0.25, 0.9));
+
+    // undone before the plug-in answers: nothing is set
+    let before = effect(&s);
+    let closed = GATE.lock().unwrap();
+    set(&mut s, "preset", json!("High"), false);
+    s.execute("edit.undo", json!({})).unwrap();
+    drop(closed);
+    settle(&mut s);
+    assert_eq!(effect(&s), before);
+
+    // the menu changes even when the plug-in fails
+    assert_eq!(set(&mut s, "preset", json!("Broken"), true)["plugin"]["error"], "no such preset");
+    assert_eq!((effect(&s).params["preset"].value.clone(), values(&s)), (ParamValue::Choice(3), floats(0.25, 0.9)));
 }
 
 #[test]

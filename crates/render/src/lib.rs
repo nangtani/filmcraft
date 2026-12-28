@@ -721,9 +721,19 @@ pub(crate) fn item_layer_ex(
     Some(Layer::Full { image: placed, opacity: op, blend: bl, opaque: false })
 }
 
-/// Run `f` on the picture that effect `idx` of `item` gets at timeline `t`, at full size, and the
-/// context it would render in. `None` when the clip shows nothing there.
+/// How many times smaller a `small` picture of [`with_effect_input`] is: a power of two that leaves
+/// whole pixels, so that a plug-in works out the same full size from it.
 #[cfg(not(target_arch = "wasm32"))]
+fn small_by((w, h): (u32, u32)) -> u32 {
+    let fits = |k: u32| w.is_multiple_of(k) && h.is_multiple_of(k) && w.max(h) / k >= 160;
+    [16, 8, 4, 2].into_iter().find(|k| fits(*k)).unwrap_or(1)
+}
+
+/// Run `f` on the picture that effect `idx` of `item` gets at timeline `t`, and the context it would
+/// render in. The picture has its full size, or less when it may be `small`. `None` when the clip
+/// shows nothing there.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn with_effect_input<R>(
     project: &Project,
     seq: &Sequence,
@@ -731,16 +741,21 @@ pub(crate) fn with_effect_input<R>(
     idx: usize,
     t: Tick,
     sources: &dyn SourceProvider,
+    small: bool,
     f: impl FnOnce(Image, &effects::FxCtx) -> R,
 ) -> Option<R> {
-    let opts = RenderOptions::default();
     let ss = &seq.settings;
+    let adjustment = is_adjustment(project, item);
+    let src_size = if adjustment { (ss.width, ss.height) } else { source_size(project, item.item)? };
+    let by = if small { small_by(src_size) } else { 1 };
+    let want = 1.0 / by as f32;
+    let opts = RenderOptions { scale: want, ..RenderOptions::default() };
     let tc = format_time(t, ss.frame_rate, ss.drop_frame, TimeDisplay::Timecode, ss.sample_rate as i64);
     let mt = item.effect_time_at(t);
     let cx = effects::FxCtx {
         t: mt,
-        px_scale: 1.0,
-        mask_scale: 1.0,
+        px_scale: want,
+        mask_scale: want,
         seconds: (t - item.start).seconds(),
         timecode: &tc,
         clip_name: &item.name,
@@ -754,7 +769,7 @@ pub(crate) fn with_effect_input<R>(
             mask::apply_effect(img, e, cx);
         }
     };
-    if is_adjustment(project, item) {
+    if adjustment {
         // it works on the picture of the tracks under it
         let mut below = seq.clone();
         let track = below.video_tracks.iter().position(|tr| tr.items.iter().any(|i| i.id == item.id))?;
@@ -763,12 +778,14 @@ pub(crate) fn with_effect_input<R>(
         before(&mut img, &cx);
         return Some(f(img, &cx));
     }
-    let src_size = source_size(project, item.item)?;
-    let mut img = base_layer(project, seq, item, t, opts, sources, 1.0)?;
+    let mut img = base_layer(project, seq, item, t, opts, sources, want)?;
+    if by > 1 {
+        img = vfx::resize(img, (src_size.0 / by) as usize, (src_size.1 / by) as usize);
+    }
     let mask_scale = img.w as f32 / src_size.0.max(1) as f32;
     let motion = reframe_cover(seq, item, src_size, motion_matrix(seq, item, src_size, source_par(project, item.item), mt));
     let m = motion.then_apply(&Affine::scale(1.0 / mask_scale as f64, 1.0 / mask_scale as f64));
-    let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want: 1.0, layer_size: (img.w, img.h), layer_to_output: m, tc: &tc };
+    let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (img.w, img.h), layer_to_output: m, tc: &tc };
     let cx = effects::FxCtx { px_scale: mask_scale.min(MAX_EFFECT_PX_SCALE), mask_scale, env: Some(&env), ..cx };
     before(&mut img, &cx);
     Some(f(img, &cx))

@@ -100,7 +100,7 @@ pub(crate) struct ItemEnv<'a> {
     pub tc: &'a str,
 }
 
-fn resize(img: Image, w: usize, h: usize) -> Image {
+pub(crate) fn resize(img: Image, w: usize, h: usize) -> Image {
     if img.w == w && img.h == h {
         return img;
     }

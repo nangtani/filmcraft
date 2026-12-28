@@ -50,6 +50,7 @@ pub mod panels;
 pub mod paste_media;
 pub mod perf;
 pub mod plugin_buttons;
+pub mod plugin_changes;
 pub mod presets;
 pub mod previews;
 pub mod prfpset;
@@ -730,6 +731,8 @@ pub struct Session {
     pub stabilizer_jobs: Vec<stabilizer::PendingStabilizer>,
     /// Plug-in buttons being pressed.
     pub button_jobs: Vec<plugin_buttons::PendingPress>,
+    /// Changed parameters plug-ins are being told of.
+    pub plugin_changes: Vec<plugin_changes::PendingChange>,
     /// Reads of files the pool opens anew, and what each path awaits until one lands
     /// ([`Session::read_anew`]).
     pub(crate) pending_reads: media_watch::PendingReads,
@@ -917,6 +920,7 @@ impl Session {
             scene_jobs: Vec::new(),
             stabilizer_jobs: Vec::new(),
             button_jobs: Vec::new(),
+            plugin_changes: Vec::new(),
             pending_reads: Default::default(),
             transcribe_jobs: Vec::new(),
             media_revisions: Default::default(),
@@ -1027,6 +1031,7 @@ impl Session {
         scene_detect::poll(self);
         stabilizer::poll(self);
         plugin_buttons::poll(self);
+        plugin_changes::poll(self);
         self.poll_reads();
         transcript::poll(self);
         export_tools::pump_queue(self, false);
@@ -1158,6 +1163,9 @@ impl Session {
         // and the values a plug-in's button set (after a cancel, which must reach it first)
         if self.exec_depth == 0 && !self.button_jobs.is_empty() && id != "jobs.cancel" {
             plugin_buttons::poll(self);
+        }
+        if self.exec_depth == 0 && !self.plugin_changes.is_empty() {
+            plugin_changes::poll(self);
         }
         // and the reads a project opened started, so its proxies are read once proved current
         if self.exec_depth == 0 && !self.pending_reads.is_empty() {

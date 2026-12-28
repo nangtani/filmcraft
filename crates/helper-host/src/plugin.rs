@@ -210,7 +210,7 @@ pub struct PluginButton {
     pub at: usize,
 }
 
-/// What pressing a button did.
+/// What pressing a button, or telling of a changed parameter, did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pressed {
     /// All parameter values afterwards, flattened like [`PluginParams::flat`]. Those the plug-in did
@@ -245,6 +245,10 @@ pub struct PluginManifest {
     /// Its buttons. Not among `params`, so that an app that doesn't know them ignores them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<PluginButton>,
+    /// The parameters whose change by the user the plug-in wants to hear about
+    /// ([`EffectPlugin::press`] with the parameter's id): it may set others then, as a preset menu does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notify: Vec<String>,
 }
 
 impl PluginManifest {
@@ -507,8 +511,9 @@ pub trait EffectPlugin: Send + Sync {
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, _host: &dyn PluginHost) -> Result<(), String> {
         self.render(frame, params, time)
     }
-    /// Press the button `id` of [`PluginManifest::buttons`] with the effect as it is at `time`:
-    /// `frame` holds its input and is only read. May take long.
+    /// Press the button `id` of [`PluginManifest::buttons`] with the effect as it is at `time`, or say
+    /// that the user changed the parameter `id` of [`PluginManifest::notify`], which has its new value
+    /// already: `frame` holds the effect's input and is only read. May take long.
     fn press(&self, id: &str, _frame: &mut PluginFrame, _params: &PluginParams, _time: f64, _host: &dyn PluginHost) -> Result<Pressed, String> {
         Err(format!("`{id}` can't be pressed"))
     }

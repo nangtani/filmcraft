@@ -71,6 +71,7 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
         params: vec![slider("amount", 0.5), at],
         transition: None,
         buttons: vec![],
+        notify: vec![],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(Fake(manifest))).unwrap();
     assert!(register() >= 1);
@@ -116,6 +117,7 @@ fn a_curve_reaches_the_plugin_in_its_own_units() {
             params: vec![param(red)],
             transition: None,
             buttons: vec![],
+            notify: vec![],
         };
         let mut e = filmcraft_project::find_effect("invert").unwrap().instance();
         e.params.insert("curve".into(), curve);
@@ -164,6 +166,15 @@ impl EffectPlugin for FakeButton {
         time: f64,
         host: &dyn PluginHost,
     ) -> Result<filmcraft_helper_host::plugin::Pressed, String> {
+        if id == "mode" {
+            // told of a changed menu: the picture may be small, the sizes it gives are the full ones
+            assert!(frame.width == 160 && frame.scale == 0.5, "{} at {}", frame.width, frame.scale);
+            assert_eq!(frame.layer_size, [320.0, 180.0]);
+            assert_eq!(host.input_at(time).ok_or("no frame")?.width, frame.width);
+            let mut flat = params.flat.to_vec();
+            flat[4..6].copy_from_slice(&[80.0 * frame.scale, 45.0 * frame.scale]);
+            return Ok(filmcraft_helper_host::plugin::Pressed { flat, texts: params.texts.to_vec(), message: None });
+        }
         if id != "go" {
             return Err("no luck".into());
         }
@@ -216,6 +227,7 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
         transition: None,
         // after the 3D point (two rows here), and after everything, two of which have no row
         buttons: vec![button("go", 6), button("fail", 12)],
+        notify: vec![],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeButton(manifest))).unwrap();
     register();
@@ -253,8 +265,17 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
     place(&mut p, vec![def.instance(), invert]);
     assert_eq!(got(&go(&p, 0, "go").unwrap(), "amount"), got(&plain, "amount"));
 
+    let told = go(&p, 0, "mode").unwrap();
+    assert_eq!(told.changed, [("at".to_string(), ParamValue::Vec2(Vec2::new(80.0, 45.0)))], "in the clip's own pixels");
     assert_eq!(go(&p, 0, "fail"), Err("no luck".into()));
     assert_eq!(failures(id), None, "a button that fails is not a failed render");
+}
+
+#[test]
+fn a_small_picture_has_whole_pixels() {
+    for (size, by) in [((3840, 2160), 16), ((1920, 1080), 8), ((1280, 720), 8), ((1998, 1080), 2), ((1921, 1080), 1), ((320, 180), 2), ((160, 90), 1)] {
+        assert_eq!(crate::small_by(size), by, "{size:?}");
+    }
 }
 
 #[test]
@@ -341,6 +362,7 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
         params: vec![slot("SourceTo", PluginParamKind::Layer), slider("amount", 1.0), progress],
         transition: Some(TransitionParams { to: "SourceTo".into(), progress: "Transition".into(), frames: None }),
         buttons: vec![],
+        notify: vec![],
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeBridge(manifest))).unwrap();
     register();

@@ -555,8 +555,17 @@ pub struct Pressed {
     pub message: Option<String>,
 }
 
+/// Whether plug-in effect `id` wants to hear that the user changed its parameter `param` ([`press`]
+/// with the parameter's id).
+pub fn hears(id: &str, param: &str) -> bool {
+    id.starts_with(PLUGIN_PREFIX)
+        && registry().read().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|p| p.manifest().notify.iter().any(|n| n == param))
+}
+
 /// Press `button` of the plug-in effect at `effect` on `clip`, with the effect as it is at timeline
-/// `t` and the clip's full-size picture there as its input. Changes nothing itself. May take long.
+/// `t` and the clip's picture there as its input: full-size for a button, which may measure it, and a
+/// small one for a changed parameter ([`hears`]), as menus should answer fast and hardly ever look at
+/// it. Changes nothing itself. May take long.
 pub fn press(
     project: &Project,
     seq: ItemId,
@@ -571,7 +580,8 @@ pub fn press(
     let e = item.effects.get(effect).ok_or("the effect is gone")?;
     let plugin = find(e).ok_or("the plug-in is not installed")?;
     let manifest = plugin.manifest();
-    crate::with_effect_input(project, seq, item, effect, t, sources, |img, cx| {
+    let small = !manifest.buttons.iter().any(|b| b.id == button);
+    crate::with_effect_input(project, seq, item, effect, t, sources, small, |img, cx| {
         let scale = f64::from(cx.px_scale);
         let grid = Grid { pad: 0, scale, layer: [img.w as f64 / scale, img.h as f64 / scale] };
         let (flat, texts) = flatten(manifest, e, cx.t, grid);

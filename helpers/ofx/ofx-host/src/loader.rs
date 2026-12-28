@@ -12,7 +12,7 @@ use std::ffi::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use filmcraft_helper_host::plugin::{PLUGIN_API_VERSION, PluginManifest, TransitionParams, register_plugin};
+use filmcraft_helper_host::plugin::{PLUGIN_API_VERSION, PluginManifest, PluginParamKind, TransitionParams, register_plugin};
 
 use crate::clips::{Comps, Depth};
 use crate::effect::OfxEffect;
@@ -444,6 +444,10 @@ fn describe_in_context(
         }
         _ => return Err(format!("{ofx_id}: its {TRANSITION_PARAM} parameter is not a number")),
     };
+    // menus and checkboxes: one that fills in other parameters is a menu, and they don't change with
+    // every step of a drag. A parameter with an id of FilmCraft's own is not known to the plug-in.
+    let notify = mapped.params.iter().filter(|p| matches!(p.kind, PluginParamKind::Popup { .. } | PluginParamKind::Checkbox { .. }));
+    let notify = notify.filter(|p| desc.param(&p.id).is_some()).map(|p| p.id.clone()).collect();
     let manifest = PluginManifest {
         api: PLUGIN_API_VERSION,
         id: id.clone(),
@@ -455,6 +459,7 @@ fn describe_in_context(
         params: mapped.params,
         // a transition's settings are not shown with buttons
         buttons: if transition.is_some() { Vec::new() } else { mapped.buttons },
+        notify: if transition.is_some() { Vec::new() } else { notify },
         transition,
     };
     let source = bin.to_string_lossy().into_owned();

@@ -56,6 +56,17 @@ is done, the result is dropped too. The command is `effects.pressButton`; `effec
 - A transition's buttons are not shown.
 - Buttons that open the plug-in's own window or ask a question can't: a question is answered with yes.
 
+## Preset menus
+
+When the user changes a menu or a checkbox, the plug-in gets `kOfxActionInstanceChanged` as for a button,
+but with a small version of the picture. The parameters it sets in answer (the settings of a preset, say)
+join the change's undo step. A parameter the user changed again meanwhile keeps the newer value.
+`effects.setParam` with `"wait": true` waits for the plug-in and lists what it set.
+
+- Other parameters, such as sliders, are not reported this way, so a preset menu does not go back to
+  "Custom" when one of its settings is changed by hand.
+- A transition's parameters are not reported.
+
 ## Files
 
 A string parameter in the mode `kOfxParamStringIsFilePath` gets a menu of the project's pictures and videos
@@ -85,7 +96,7 @@ one to the other. The two need not have the same number of points.
 - What a plug-in draws outside the clip's own picture (a glow past its edge) is cut off.
 
 - CPU rendering only: no GPU or OpenGL, and no on-screen controls.
-- Values a plug-in sets by itself, not from a button, are not passed back.
+- Values a plug-in sets by itself are passed back only from a button, a menu or a checkbox.
 - It is not a security sandbox: a plug-in has the user's own rights.
 
 ## Build and test

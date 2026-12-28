@@ -28,6 +28,7 @@ use crate::clips::{ClipImage, Comps};
 use crate::ffi::*;
 use crate::instance::*;
 use crate::params::Bindings;
+use crate::props::PVal;
 
 /// The most idle instances kept per instance key.
 const MAX_IDLE: usize = 8;
@@ -231,9 +232,22 @@ impl OfxEffect {
         result.map_err(|e| if msg.is_empty() { e } else { format!("{e}: {msg}") })
     }
 
-    /// Press the push button `button` with `frame` as the effect's input.
+    /// Tell the plug-in of the parameters that `changed` since it last saw them. What it sets in
+    /// answer is not kept: the project's `values` count.
+    fn settle(&self, inst: &mut Instance, changed: &[String], values: &HashMap<String, Vec<PVal>>, t: f64) {
+        if inst.rendered && !changed.is_empty() {
+            for name in changed {
+                inst.instance_changed(name, t);
+            }
+            inst.apply_values(values);
+        }
+    }
+
+    /// Press the push button `button`, or tell of the changed parameter `button`, with `frame` as the
+    /// effect's input.
     fn press_impl(&self, button: &str, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<Pressed, String> {
-        if !self.manifest.buttons.iter().any(|b| b.id == button) {
+        let is_button = self.manifest.buttons.iter().any(|b| b.id == button);
+        if !is_button && !self.manifest.notify.iter().any(|id| id == button) {
             return Err(format!("the plug-in has no button `{button}`"));
         }
         let fps = Some(host.frame_rate()).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(30.0).clamp(1.0, 1000.0);
@@ -246,8 +260,11 @@ impl OfxEffect {
 
         let _serial = self.serialise();
         let key = host.instance_key();
-        let inst = self.checkout(key)?;
-        inst.apply_values(&self.bindings.decode(params.flat, params.texts, &geom.coord()));
+        let mut inst = self.checkout(key)?;
+        let values = self.bindings.decode(params.flat, params.texts, &geom.coord());
+        let mut changed = inst.apply_values(&values);
+        // the plug-in hears of this one below
+        changed.retain(|name| name != button);
         let (rect, depth) = (geom.src_rect(), inst.prefs.depth);
         let has_input = self.cfg.clips.iter().any(|c| c.role == ClipRole::Input);
         let src_now = has_input.then(|| {
@@ -266,7 +283,12 @@ impl OfxEffect {
             src_now,
         ));
         inst.begin(&ctx);
-        let result = inst.press(button, time * fps, scale);
+        self.settle(&mut inst, &changed, &values, time * fps);
+        let result = inst.press(button, time * fps, scale, is_button);
+        // the next render sees no change any more
+        if !self.cfg.slave_params.is_empty() {
+            inst.refresh_prefs();
+        }
         inst.end();
         self.checkin(key, inst);
 
@@ -316,13 +338,9 @@ impl OfxEffect {
         ));
         inst.begin(&ctx);
 
-        if inst.rendered {
-            for name in &changed {
-                inst.instance_changed(name, t);
-            }
-            if changed.iter().any(|n| self.cfg.slave_params.contains(n)) {
-                inst.refresh_prefs();
-            }
+        self.settle(inst, &changed, &values, t);
+        if inst.rendered && changed.iter().any(|n| self.cfg.slave_params.contains(n)) {
+            inst.refresh_prefs();
         }
 
         // Region of definition: where the output has pixels.

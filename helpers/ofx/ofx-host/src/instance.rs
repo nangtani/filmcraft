@@ -136,7 +136,8 @@ pub struct EffectObj {
     pub render: Mutex<Option<Arc<RenderCtx>>>,
     /// The last persistent / error message the plug-in posted.
     pub message: Mutex<String>,
-    /// One of its buttons is being pressed: the plug-in may set values and talk to the user.
+    /// One of its buttons is being pressed, or the user changed a parameter: the plug-in may set values
+    /// and talk to the user.
     pub pressing: AtomicBool,
 }
 
@@ -694,9 +695,10 @@ impl Instance {
         changed
     }
 
-    /// Press the push button `name` at `time` ([`Instance::begin`] comes first). The parameters the
-    /// plug-in set while handling it, with their new values, and what it told the user.
-    pub fn press(&self, name: &str, time: f64, scale: f64) -> Result<(Edited, String), String> {
+    /// Press the push button `name` at `time` ([`Instance::begin`] comes first), or tell of the changed
+    /// parameter `name`. The parameters the plug-in set while handling it, with their new values, and
+    /// what it told the user. A plug-in that doesn't care about a changed parameter may well refuse.
+    pub fn press(&self, name: &str, time: f64, scale: f64, is_button: bool) -> Result<(Edited, String), String> {
         // SAFETY: the boxes live as long as the instance.
         let params = || self.obj.params.all().into_iter().filter_map(|p| unsafe { p.as_ref() });
         params().for_each(|p| p.edited.store(false, Ordering::Release));
@@ -710,6 +712,7 @@ impl Instance {
         let edited = params().filter(|p| p.edited.swap(false, Ordering::AcqRel)).map(|p| (p.name.clone(), p.values())).collect();
         match status {
             K_STAT_OK | K_STAT_REPLY_DEFAULT => Ok((edited, message)),
+            _ if message.is_empty() && !is_button => Ok((edited, message)),
             s if message.is_empty() => Err(format!("the plug-in could not do it (OFX status {s})")),
             _ => Err(message),
         }

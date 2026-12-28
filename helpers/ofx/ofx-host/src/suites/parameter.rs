@@ -283,7 +283,8 @@ fn read_new_value(kind: PKind, va: &mut VarArgs) -> Option<Vec<PVal>> {
     })
 }
 
-/// Store a value the plug-in sets. Set by a button, it goes back to the project.
+/// Store a value the plug-in sets. Set by a button or in answer to the user's change, it goes
+/// back to the project.
 fn store_new_value(p: &ParamObj, va: &mut VarArgs) -> OfxStatus {
     let Some(v) = read_new_value(p.kind, va) else { return K_STAT_ERR_UNSUPPORTED };
     p.set_values(v);

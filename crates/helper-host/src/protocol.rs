@@ -109,8 +109,8 @@ pub enum Request {
     /// [`Request::Params`], then [`Reply::Done`] or [`Reply::Error`].
     Render(RenderRequest),
     /// Press a button ([`PluginManifest::buttons`]) of an effect whose input is the request's frame →
-    /// callbacks as in a render, then [`Reply::Pressed`] or [`Reply::Error`]. Only sent to helpers
-    /// that list buttons.
+    /// callbacks as in a render, then [`Reply::Pressed`] or [`Reply::Error`]. `button` can also be a
+    /// parameter the user changed ([`PluginManifest::notify`]). Only sent to helpers that list either.
     Press { button: String, render: RenderRequest },
     /// The answer to [`Reply::InputAt`] / [`Reply::LayerInput`]: the image, or `None`.
     Image { image: Option<ImageRef> },

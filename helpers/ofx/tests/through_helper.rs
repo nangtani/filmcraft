@@ -274,6 +274,38 @@ fn a_button_reads_the_picture_and_returns_only_what_it_set() {
     assert!(press(&mut px, "double").is_err(), "not a button");
 }
 
+#[test]
+fn a_changed_menu_sets_other_parameters_and_a_render_never_does() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    let p = effect("org.filmcraft.test.allparams");
+    let m = p.manifest();
+    assert_eq!(m.notify, ["bool", "choice"]);
+    let (w, h) = (2, 2);
+    let mut px = vec![[0.5, 0.25, 0.125, 1.0]; (w * h) as usize];
+    let mut run = |id: Option<&str>, flat: &[f64], texts: &[String]| {
+        let mut frame = PluginFrame { width: w, height: h, pixels: &mut px, scale: 1.0, origin: [0.0; 2], layer_size: [2.0, 2.0] };
+        let params = PluginParams { manifest: m, flat, texts };
+        match id {
+            Some(id) => p.press(id, &mut frame, &params, TIME, &host(w, h)).map(Some),
+            None => p.render_v2(&mut frame, &params, TIME, &host(w, h)).map(|()| None),
+        }
+    };
+    let (flat, texts) = defaults(&*p, &[("choice", &[2.0])]);
+    let done = run(Some("choice"), &flat, &texts).unwrap().unwrap();
+    assert_eq!((values(m, &done.flat, "int"), values(m, &done.flat, "grouped")), (&[20.0][..], &[2.5][..]));
+    assert_eq!((done.texts, done.message), (texts.clone(), None));
+
+    // a render hears of the change too, but the project's values count: a checkbox shows what the plug-in has
+    run(None, &flat, &texts).unwrap();
+    let (first, _) = defaults(&*p, &[("choice", &[0.0]), ("int", &[7.0])]);
+    run(None, &first, &texts).unwrap();
+    let kept = run(Some("bool"), &first, &texts).unwrap().unwrap();
+    assert_eq!(kept.flat, first, "nothing set, and nothing left of what the menu set in a render");
+}
+
 /// A transition from frame 0 to frame 10 at 10 fps, now at frame 5: the outgoing clip is grey `t / 4`
 /// and the incoming one green `t / 4`.
 struct Cut(Mutex<Vec<(char, f64)>>);

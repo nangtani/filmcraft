@@ -111,6 +111,9 @@ unsafe fn dispatch(k: usize, action: &[u8], effect: Effect, in_args: Props, out_
             b"OfxActionInstanceChanged" if k == ALL_PARAMS && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("button") => {
                 press(effect, in_args)
             }
+            b"OfxActionInstanceChanged" if k == ALL_PARAMS && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("choice") => {
+                choose(effect, in_args)
+            }
             b"OfxActionInstanceChanged" if k == CURVES && suites().get_string(in_args, c"OfxPropName").as_deref() == Some("button") => {
                 press_curves(param(effect, c"curves"))
             }
@@ -458,6 +461,18 @@ unsafe fn press(effect: Effect, in_args: Props) -> Status {
         (s.param.set_value)(set(c"double2d"), 3.0f64, 1.0f64);
         (s.param.set_value)(set(c"string"), c"pressed".as_ptr());
         (s.message.message)(effect, c"OfxMessageMessage".as_ptr(), c"".as_ptr(), c"measured".as_ptr());
+    }
+    OK
+}
+
+/// The menu, used as a preset menu: the choice decides two other parameters.
+unsafe fn choose(effect: Effect, in_args: Props) -> Status {
+    let s = suites();
+    unsafe {
+        let time = s.get_dbl(in_args, c"OfxPropTime", 0).unwrap_or(0.0);
+        let n = int_param(effect, c"choice", time);
+        (s.param.set_value)(param(effect, c"int"), n * 10);
+        (s.param.set_value)(param(effect, c"grouped"), f64::from(n) + 0.5);
     }
     OK
 }
