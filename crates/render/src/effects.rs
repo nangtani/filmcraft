@@ -1339,52 +1339,8 @@ mod tests {
 /// Monotone cubic (Fritsch–Carlson) interpolation through sorted control points, as a LUT of `n`
 /// entries over x ∈ [0, 1]. Monotone curves never overshoot, which keeps tone curves well-behaved.
 pub fn curve_lut(points: &[[f32; 2]], n: usize) -> Vec<f32> {
-    let mut pts: Vec<[f32; 2]> = points.to_vec();
-    pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
-    if pts.len() < 2 {
-        let y = pts.first().map_or(0.0, |p| p[1]);
-        return if pts.is_empty() { (0..n).map(|i| i as f32 / (n - 1) as f32).collect() } else { vec![y; n] };
-    }
-    let m = pts.len();
-    let d: Vec<f32> = (0..m - 1).map(|i| (pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]).max(1e-6)).collect();
-    let mut t = vec![0f32; m];
-    t[0] = d[0];
-    t[m - 1] = d[m - 2];
-    for i in 1..m - 1 {
-        t[i] = if d[i - 1] * d[i] <= 0.0 { 0.0 } else { (d[i - 1] + d[i]) / 2.0 };
-    }
-    for i in 0..m - 1 {
-        if d[i].abs() < 1e-9 {
-            t[i] = 0.0;
-            t[i + 1] = 0.0;
-            continue;
-        }
-        let a = t[i] / d[i];
-        let b = t[i + 1] / d[i];
-        let h = a * a + b * b;
-        if h > 9.0 {
-            let k = 3.0 / h.sqrt();
-            t[i] = k * a * d[i];
-            t[i + 1] = k * b * d[i];
-        }
-    }
-    (0..n)
-        .map(|j| {
-            let x = j as f32 / (n - 1) as f32;
-            if x <= pts[0][0] {
-                return pts[0][1];
-            }
-            if x >= pts[m - 1][0] {
-                return pts[m - 1][1];
-            }
-            let i = pts.partition_point(|p| p[0] <= x) - 1;
-            let hh = pts[i + 1][0] - pts[i][0];
-            let u = (x - pts[i][0]) / hh;
-            let (h00, h10, h01, h11) = (2.0 * u * u * u - 3.0 * u * u + 1.0, u * u * u - 2.0 * u * u + u, -2.0 * u * u * u + 3.0 * u * u, u * u * u - u * u);
-            h00 * pts[i][1] + h10 * hh * t[i] + h01 * pts[i + 1][1] + h11 * hh * t[i + 1]
-        })
-        .collect()
+    let shape = filmcraft_project::curve::CurveShape::new(points);
+    (0..n).map(|j| shape.at(j as f32 / (n - 1) as f32)).collect()
 }
 
 /// Periodic (hue) curve: points around the colour wheel, neutral 0.5 where there are none.

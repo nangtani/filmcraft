@@ -489,7 +489,8 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead, rate));
+                                        let now = effect_time_now(item, playhead, rate);
+                                        let value = if mask.is_none() { e.value_at(param, now) } else { None }.unwrap_or_else(|| p.value_at(now));
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {

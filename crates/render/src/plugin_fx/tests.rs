@@ -103,8 +103,8 @@ fn a_curve_reaches_the_plugin_in_its_own_units() {
     let kind = |red| PluginParamKind::Curve { default: default.clone(), range: [0.0, 6.0], values: [-1.0, 1.0], red };
     let param = |red| PluginParam { id: "curve".into(), name: "Curve".into(), group: String::new(), kind: kind(red) };
     let def = param_defs(&param(None), &mut Vec::new()).remove(0);
-    assert_eq!((def.kind, def.animatable), (ParamKind::Curve { hue: false }, false));
-    let sent = |red, v: ParamValue| {
+    assert_eq!((def.kind, def.animatable), (ParamKind::Curve { hue: false }, true));
+    let sent_at = |red, curve: filmcraft_project::Param, t: i64| {
         let m = PluginManifest {
             api: 2,
             id: "org.test.curve".into(),
@@ -118,11 +118,12 @@ fn a_curve_reaches_the_plugin_in_its_own_units() {
             buttons: vec![],
         };
         let mut e = filmcraft_project::find_effect("invert").unwrap().instance();
-        e.params.insert("curve".into(), filmcraft_project::Param::new(v));
-        let (flat, texts) = flatten(&m, &e, Tick::ZERO, Grid { pad: 0, scale: 1.0, layer: [1.0, 1.0] });
+        e.params.insert("curve".into(), curve);
+        let (flat, texts) = flatten(&m, &e, Tick(t), Grid { pad: 0, scale: 1.0, layer: [1.0, 1.0] });
         assert!(flat.is_empty());
         curve_points(&texts[0]).unwrap()
     };
+    let sent = |red, v: ParamValue| sent_at(red, filmcraft_project::Param::new(v), 0);
     // 0.1 is not a number an f32 can hold, yet the default comes back as it was
     assert_eq!(sent(None, def.default.clone()), default);
     assert_eq!(sent(None, ParamValue::Curve(vec![[0.0, 0.25], [0.5, 1.0]])), [[0.0, -0.5], [3.0, 1.0]]);
@@ -135,6 +136,14 @@ fn a_curve_reaches_the_plugin_in_its_own_units() {
     assert_eq!(kept, [[0.0, 0.5], [0.25, 1.0], [0.75, 0.0]]);
     assert_eq!(sent(Some(1.0), ParamValue::Curve(kept)), hue);
     assert_eq!(to_graph(&[[0.0, 1.0]], [0.0, 6.0], [-1.0, 1.0], Some(3.0)), [[0.5, 1.0]]);
+    // between keyframes it is between their curves; a held one stays
+    let mut keyed = filmcraft_project::Param::new(ParamValue::Curve(vec![[0.0, 0.0], [1.0, 0.5]]));
+    keyed.toggle_animation(Tick(0));
+    keyed.set_at(Tick(100), ParamValue::Curve(vec![[0.0, 1.0], [1.0, 0.5]]));
+    assert_eq!(sent_at(None, keyed.clone(), 0), [[0.0, -1.0], [6.0, 0.0]]);
+    assert_eq!(sent_at(None, keyed.clone(), 25), [[0.0, -0.5], [6.0, 0.0]]);
+    keyed.keyframes[0].interp = filmcraft_project::Interpolation::Hold;
+    assert_eq!(sent_at(None, keyed, 25), [[0.0, -1.0], [6.0, 0.0]]);
 }
 
 /// Its button `go` sets one parameter of each kind from the picture; `fail` fails.

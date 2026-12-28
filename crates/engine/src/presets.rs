@@ -688,6 +688,15 @@ pub fn capture(it: &TrackItem, idx: &[usize], name: &str, description: &str, mod
         e.essential = false;
         // a preset file never carries a clip-specific analysis
         crate::stabilizer::clear_analysis(e);
+        if mode.is_none() {
+            // plug-in curves change shape between keyframes
+            let curves: Vec<_> = e.params.iter().filter(|(_, p)| p.is_animated() && p.value.as_curve().is_some()).map(|(id, _)| id.clone()).collect();
+            for id in curves {
+                if let (Some(v), Some(p)) = (e.value_at(&id, mt), e.param_mut(&id)) {
+                    *p = Param::new(v);
+                }
+            }
+        }
         for p in params_mut(e) {
             match mode {
                 None => {

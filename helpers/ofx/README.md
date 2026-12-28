@@ -72,8 +72,10 @@ range of 0 to 6 it is taken to be at 1, as in openfx-misc.
 
 OpenFX doesn't say which values a graph shows, so that goes by the plug-in's default: from 0, or its
 lowest value, to 1 or its highest. A flat line has as much room above it as below, and one at 0 is
-between -1 and 1. Curves have no
-keyframes, and the plug-in's own drawing behind them and its colours are not shown.
+between -1 and 1. The plug-in's own drawing behind a curve and its colours are not shown.
+
+Between two keyframes a curve changes shape evenly: at each place along the graph its height goes from the
+one to the other. The two need not have the same number of points.
 
 ## Limits
 

@@ -267,28 +267,13 @@ impl Param {
 
     /// Evaluate at clip time `t`.
     pub fn value_at(&self, t: Tick) -> ParamValue {
-        let k = &self.keyframes;
-        if k.is_empty() {
-            return self.value.clone();
-        }
-        if t <= k[0].time {
-            return k[0].value.clone();
-        }
-        let last = &k[k.len() - 1];
-        if t >= last.time {
-            return last.value.clone();
-        }
-        let i = match k.binary_search_by_key(&t, |kf| kf.time) {
-            Ok(i) => return k[i].value.clone(),
-            Err(i) => i - 1,
+        let (a, b, e) = match self.around(t) {
+            Ok(value) => return value.clone(),
+            Err(between) => between,
         };
-        let (a, b) = (&k[i], &k[i + 1]);
-        if a.interp == Interpolation::Hold || !a.value.interpolates() {
+        if !a.value.interpolates() {
             return a.value.clone();
         }
-        let span = (b.time - a.time).0 as f64;
-        let u = (t - a.time).0 as f64 / span;
-        let e = ease(a, b, u);
         let ca = a.value.components();
         let cb = b.value.components();
         if ca.len() != cb.len() {
@@ -297,6 +282,40 @@ impl Param {
         }
         let c: Vec<f64> = ca.iter().zip(&cb).map(|(x, y)| x + (y - x) * e).collect();
         ParamValue::from_components(&a.value, &c)
+    }
+
+    /// As [`Self::value_at`], but a curve changes shape between its keyframes ([`crate::curve::blend`])
+    /// instead of holding each until the next. `hue` is for a curve that goes round.
+    pub fn curve_at(&self, t: Tick, hue: bool) -> ParamValue {
+        match self.around(t) {
+            Ok(value) => value.clone(),
+            Err((a, b, e)) => match (&a.value, &b.value) {
+                (ParamValue::Curve(from), ParamValue::Curve(to)) => ParamValue::Curve(crate::curve::blend(from, to, e as f32, hue)),
+                _ => self.value_at(t),
+            },
+        }
+    }
+
+    /// The value at `t` where it is that of one keyframe (or static), else the keyframes either side and how
+    /// far `t` is from the first to the second, eased.
+    fn around(&self, t: Tick) -> Result<&ParamValue, (&Keyframe, &Keyframe, f64)> {
+        let k = &self.keyframes;
+        let (Some(first), Some(last)) = (k.first(), k.last()) else { return Ok(&self.value) };
+        if t <= first.time {
+            return Ok(&first.value);
+        }
+        if t >= last.time {
+            return Ok(&last.value);
+        }
+        let i = match k.binary_search_by_key(&t, |kf| kf.time) {
+            Ok(i) => return Ok(&k[i].value),
+            Err(i) => i - 1,
+        };
+        let (a, b) = (&k[i], &k[i + 1]);
+        if a.interp == Interpolation::Hold {
+            return Ok(&a.value);
+        }
+        Err((a, b, ease(a, b, (t - a.time).0 as f64 / (b.time - a.time).0 as f64)))
     }
 
     pub fn f64_at(&self, t: Tick) -> f64 {

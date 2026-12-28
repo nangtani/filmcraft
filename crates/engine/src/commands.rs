@@ -4412,11 +4412,17 @@ fn build() -> Vec<CommandSpec> {
                     }
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
                     let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+                    let now = blended_curve(e, p, &pid, mt);
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     if fill_alpha && !prm.is_animated() {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
                     }
                     prm.toggle_animation(mt);
+                    if !prm.is_animated()
+                        && let Some(now) = now
+                    {
+                        prm.value = now;
+                    }
                     if let Some(interp) = interp
                         && let Some(key) = prm.keyframes.first_mut()
                     {
@@ -4974,6 +4980,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             if v == *stored { Ok(v) } else { in_range(v) }
         };
         let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        let now = blended_curve(e, p, &pid, mt_now);
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
@@ -4986,8 +4993,10 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 // Fill Alpha takes no keys, so a moved one is toggled off like any other
                 let added = (moved && !fill_alpha) || !prm.remove_keyframe_at(mt_now);
                 if added {
-                    if !moved {
-                        prm.add_keyframe(mt_now);
+                    match now {
+                        _ if moved => {}
+                        Some(now) => prm.put_keyframe(mt_now, now),
+                        None => prm.add_keyframe(mt_now),
                     }
                     let value = p.get("value");
                     let interp = str_p(p, "interp").map(parse_interpolation);
@@ -5191,6 +5200,14 @@ pub(crate) fn json_to_param(template: &ParamValue, v: &Value) -> Option<ParamVal
             ParamValue::Curve(pts)
         }
     })
+}
+
+/// The shape of an animated plug-in curve at `t`, which [`filmcraft_project::Param`] alone can't tell from a
+/// curve that holds each keyframe.
+fn blended_curve(e: &filmcraft_project::EffectInstance, p: &Value, pid: &str, t: Tick) -> Option<ParamValue> {
+    let prm = e.param(pid).filter(|_| p.get("mask").is_none_or(Value::is_null))?;
+    prm.value.as_curve().filter(|_| prm.is_animated())?;
+    e.value_at(pid, t)
 }
 
 /// Encode the accepted parameter value in the JSON shape returned to command callers.

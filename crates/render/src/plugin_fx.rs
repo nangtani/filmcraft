@@ -193,7 +193,7 @@ fn param_defs(p: &PluginParam, points: &mut Vec<(&'static str, (f64, f64))>) -> 
         }
         PluginParamKind::Text { default, .. } => vec![def(id, label, ParamKind::Text, ParamValue::Text(default.clone()), false)],
         PluginParamKind::Curve { default, range, values, red } => {
-            vec![def(id, label, ParamKind::Curve { hue: red.is_some() }, ParamValue::Curve(to_graph(default, *range, *values, *red)), false)]
+            vec![def(id, label, ParamKind::Curve { hue: red.is_some() }, ParamValue::Curve(to_graph(default, *range, *values, *red)), true)]
         }
         PluginParamKind::Layer | PluginParamKind::Hidden { .. } => Vec::new(),
     }
@@ -287,7 +287,7 @@ fn flatten(m: &PluginManifest, e: &EffectInstance, t: Tick, g: Grid) -> (Vec<f64
                 Some(ParamValue::Text(s)) => s,
                 _ => default.clone(),
             }),
-            PluginParamKind::Curve { default, range, values, red } => texts.push(match value(&p.id) {
+            PluginParamKind::Curve { default, range, values, red } => texts.push(match e.param(&p.id).map(|p| p.curve_at(t, red.is_some())) {
                 // the default exactly as the plug-in has it
                 Some(ParamValue::Curve(c)) if c != to_graph(default, *range, *values, *red) => curve_text(&from_graph(&c, *range, *values, *red)),
                 _ => curve_text(default),

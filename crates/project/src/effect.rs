@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use filmcraft_geom::Vec2;
+use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 
 use crate::keyframe::{Param, ParamValue};
@@ -264,6 +265,19 @@ impl EffectInstance {
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
         self.params.get(id)
+    }
+    /// Parameter `id` at clip time `t`. Curves that can be animated (those of plug-ins) blend between their
+    /// keyframes; the others hold.
+    pub fn value_at(&self, id: &str, t: Tick) -> Option<ParamValue> {
+        let p = self.param(id)?;
+        // looking up the definition is only worth it for a curve
+        if p.is_animated()
+            && p.value.as_curve().is_some()
+            && let Some(ParamDef { kind: ParamKind::Curve { hue }, animatable: true, .. }) = self.def().and_then(|d| d.param(id))
+        {
+            return Some(p.curve_at(t, *hue));
+        }
+        Some(p.value_at(t))
     }
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)

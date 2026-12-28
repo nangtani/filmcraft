@@ -26,6 +26,48 @@ fn a_plugin_transition_starts_at_the_length_it_asks_for() {
     assert_eq!(length(json!({"effect": SHORT, "clip": clip, "edge": "in", "frames": 12})), rate.tick_of(12), "an explicit length wins");
 }
 
+/// Between two keyframes a plug-in's curve has a shape of its own: a new keyframe, the stopwatch and a preset
+/// take that one. A built-in curve holds, as before.
+#[test]
+fn a_plugin_curve_keeps_its_shape_between_keyframes() {
+    use filmcraft_project::{ParamDef, ParamKind};
+    const EFFECT: &str = "plugin:org.example.curve";
+    let kind = ParamKind::Curve { hue: false };
+    let curve = ParamDef { id: "curve", label: "Curve", kind, default: ParamValue::Curve(vec![[0.0, 0.0], [1.0, 1.0]]), animatable: true, group: None };
+    let def = EffectDef { id: EFFECT, name: "Curve", category: &["OFX"], params: vec![curve], ..find_effect("invert").unwrap().clone() };
+    register_plugin_effects(vec![PluginEffect { def, points: vec![], transition_frames: None, buttons: vec![], files: vec![] }]);
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id;
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let rate = s.sequence_rate();
+    for (effect, param, middle) in [(EFFECT, "curve", [[0.0, 0.5], [1.0, 0.5]]), ("lumetri", "curve_luma", [[0.0, 0.0], [1.0, 1.0]])] {
+        s.execute("effects.apply", json!({"clips": [clip.0], "effect": effect})).unwrap();
+        let run = |s: &mut Session, command: &str, frame, value: serde_json::Value| {
+            s.set_playhead(start + rate.tick_of(frame));
+            s.execute(command, json!({"clip": clip.0, "effect": effect, "param": param, "value": value})).unwrap();
+        };
+        let instance = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effect(effect).unwrap().clone();
+        let middle = ParamValue::Curve(middle.to_vec());
+        run(&mut s, "effects.toggleAnimation", 0, json!(null));
+        run(&mut s, "effects.setParam", 10, json!([[0.0, 1.0], [1.0, 0.0]]));
+        assert_eq!(instance(&s).param(param).unwrap().keyframes.len(), 2, "{effect}");
+
+        s.set_playhead(start + rate.tick_of(5));
+        s.execute("effects.addKeyframe", json!({"clip": clip.0, "effect": effect, "param": param})).unwrap();
+        assert_eq!(instance(&s).param(param).unwrap().keyframes[1].value, middle, "{effect}: a new keyframe");
+        s.execute("edit.undo", json!({})).unwrap();
+
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+        let i = item.effects.iter().position(|e| e.effect == effect).unwrap();
+        let preset = crate::presets::capture(&item, &[i], "Curve", "", None, item.effect_time_at(start + rate.tick_of(5)), (1920, 1080));
+        assert_eq!(preset.effects[0].param(param).unwrap(), &Param::new(middle.clone()), "{effect}: a preset without keyframes");
+
+        run(&mut s, "effects.toggleAnimation", 5, json!(null));
+        assert_eq!(instance(&s).param(param).unwrap(), &Param::new(middle), "{effect}: the stopwatch");
+    }
+}
+
 /// Its button `measure` sets `amount` to 0.75 and stores a text of its own, once `GATE` is open.
 struct Measure(PluginManifest);
 
