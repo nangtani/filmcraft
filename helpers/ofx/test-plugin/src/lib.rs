@@ -203,6 +203,9 @@ unsafe fn describe_in_context(k: usize, effect: Effect, in_args: Props) -> Statu
                 s.set_int(p, c"OfxParamPropDefault", 0, 4);
                 s.set_int(p, c"OfxParamPropMin", 0, 0);
                 s.set_int(p, c"OfxParamPropMax", 0, 256);
+                // A position the frame grows to, as an effect that moves the picture does.
+                let p = define_param(set, c"OfxParamTypeDouble2D", c"reach", c"Reach");
+                s.set_str(p, c"OfxParamPropDoubleType", 0, c"OfxParamDoubleTypeXYAbsolute");
             }
             ALL_PARAMS => describe_all_params(set),
             CURVES => return describe_curves(set),
@@ -410,7 +413,9 @@ unsafe fn border_rod(effect: Effect, in_args: Props, out_args: Props) -> Status 
             return REPLY_DEFAULT;
         }
         let n = int_param(effect, c"size", time) as f64;
-        for (i, v) in [r.x1 - n, r.y1 - n, r.x2 + n, r.y2 + n].into_iter().enumerate() {
+        let (mut x, mut y) = (0.0f64, 0.0f64);
+        (s.param.get_value_at_time)(param(effect, c"reach"), time, &mut x as *mut f64, &mut y as *mut f64);
+        for (i, v) in [(r.x1 - n).min(x), (r.y1 - n).min(y), (r.x2 + n).max(x), (r.y2 + n).max(y)].into_iter().enumerate() {
             s.set_dbl(out_args, c"OfxImageEffectPropRegionOfDefinition", i as c_int, v);
         }
     }

@@ -124,9 +124,18 @@ const TIME: f64 = 1.0;
 /// `render_v2`. Returns the padded width, the padding and the pixels.
 fn run(id: &str, w: u32, h: u32, layer: &[Px], set: &[(&str, &[f64])], host: &Host) -> Result<(u32, u32, Vec<Px>), String> {
     let p = effect(id);
-    let (flat, texts) = defaults(&*p, set);
+    let (mut flat, texts) = defaults(&*p, set);
+    let pad = p.padding(&PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts }, TIME, 1.0, [w as f64, h as f64], host.instance_key());
+    // points are measured in the padded buffer
+    let mut at = 0;
+    for q in &p.manifest().params {
+        if matches!(q.kind, PluginParamKind::Point { .. } | PluginParamKind::Point3 { .. }) {
+            flat[at] += pad as f64;
+            flat[at + 1] += pad as f64;
+        }
+        at += q.kind.width();
+    }
     let params = PluginParams { manifest: p.manifest(), flat: &flat, texts: &texts };
-    let pad = p.padding(&params, TIME, 1.0, [w as f64, h as f64], host.instance_key());
     let (fw, fh) = (w + 2 * pad, h + 2 * pad);
     let mut pixels = vec![[0.0; 4]; (fw * fh) as usize];
     for y in 0..h {
@@ -222,6 +231,27 @@ fn border_grows_the_frame() {
     }
     assert!(close(at(pad, pad), [0.0, 1.0, 0.0, 1.0]), "{:?}", at(pad, pad));
     assert!(close(at(pad + w - 1, pad + h - 1), [0.0, 1.0, 0.0, 1.0]));
+}
+
+/// The render works out the padding again, from points that are measured in the padded buffer.
+#[test]
+fn padding_for_a_point_does_not_crop_the_picture() {
+    let _s = serial();
+    if setup().is_none() {
+        return;
+    }
+    let (w, h) = (6, 4);
+    let green = vec![[0.0, 1.0, 0.0, 1.0]; (w * h) as usize];
+    // The point is 4 pixels to the right of the layer.
+    let (fw, pad, out) = run(BORDER, w, h, &green, &[("size", &[0.0]), ("reach", &[10.0, 2.0])], &host(w, h)).expect("render");
+    assert_eq!(pad, 4);
+    let at = |x: u32, y: u32| out[((y + pad) * fw + x + pad) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            assert!(close(at(x, y), [0.0, 1.0, 0.0, 1.0]), "({x},{y}) = {:?}", at(x, y));
+        }
+        assert!(close(at(w, y), [1.0, 0.0, 0.0, 1.0]), "right of the layer: {:?}", at(w, y));
+    }
 }
 
 /// The values of parameter `id` in `flat`.

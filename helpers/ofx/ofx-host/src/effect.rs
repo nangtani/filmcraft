@@ -28,6 +28,7 @@ use crate::clips::{ClipImage, Comps};
 use crate::ffi::*;
 use crate::instance::*;
 use crate::params::Bindings;
+use crate::params::CoordCtx;
 use crate::props::PVal;
 
 /// The most idle instances kept per instance key.
@@ -152,7 +153,7 @@ impl OfxEffect {
 
     /// The padding the plug-in's region of definition needs around a layer of `layer_size`
     /// (layer pixels; 0 when unknown) for the applied effect instance `key`.
-    fn compute_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], key: u64) -> i32 {
+    fn compute_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> i32 {
         // a transition fills the frame and has nothing around it
         if self.manifest.transition.is_some() {
             return 0;
@@ -163,7 +164,7 @@ impl OfxEffect {
         params.texts.hash(&mut h);
         time.to_bits().hash(&mut h);
         scale.to_bits().hash(&mut h);
-        layer_size.iter().for_each(|v| v.to_bits().hash(&mut h));
+        layer_size.iter().chain(&origin).for_each(|v| v.to_bits().hash(&mut h));
         let hash = h.finish();
         let cached = self.pad_cache.lock().unwrap_or_else(PoisonError::into_inner).get(&key).copied();
         if let Some((k, p)) = cached
@@ -171,7 +172,7 @@ impl OfxEffect {
         {
             return p;
         }
-        let pad = self.measure_pad(params, time, scale, layer_size, key).unwrap_or(0);
+        let pad = self.measure_pad(params, time, scale, layer_size, origin, key).unwrap_or(0);
         let mut cache = self.pad_cache.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.len() >= MAX_KEYS && !cache.contains_key(&key) {
             cache.clear();
@@ -180,11 +181,11 @@ impl OfxEffect {
         pad
     }
 
-    fn measure_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], key: u64) -> Option<i32> {
+    fn measure_pad(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], origin: [f64; 2], key: u64) -> Option<i32> {
         let _serial = self.serialise();
         let inst = self.checkout(key).ok()?;
         let geom = measure_geometry(scale, layer_size);
-        let values = self.bindings.decode(params.flat, params.texts, &geom.coord());
+        let values = self.bindings.decode(params.flat, params.texts, &CoordCtx { origin, ..geom.coord() });
         inst.apply_values(&values);
         let fps = self.fps();
         let ctx = Arc::new(RenderCtx::new(
@@ -220,7 +221,7 @@ impl OfxEffect {
         let scale = if frame.scale.is_finite() && frame.scale > 0.0 { frame.scale } else { 1.0 };
         let layer = if frame.layer_size[0] > 0.0 && frame.layer_size[1] > 0.0 { frame.layer_size } else { [w as f64 / scale, h as f64 / scale] };
         let key = host.map_or(0, |h| h.instance_key());
-        let pad = if host.is_some() { self.compute_pad(params, time, scale, frame.layer_size, key).min(w / 2).min(h / 2) } else { 0 };
+        let pad = if host.is_some() { self.compute_pad(params, time, scale, frame.layer_size, frame.origin, key).min(w / 2).min(h / 2) } else { 0 };
         let geom = Geometry { scale, layer, origin: frame.origin, w, h, pad };
 
         let _serial = self.serialise();
@@ -419,7 +420,7 @@ impl EffectPlugin for OfxEffect {
     }
 
     fn padding(&self, params: &PluginParams, time: f64, scale: f64, layer_size: [f64; 2], instance_key: u64) -> u32 {
-        self.compute_pad(params, time, scale, layer_size, instance_key).max(0) as u32
+        self.compute_pad(params, time, scale, layer_size, [0.0; 2], instance_key).max(0) as u32
     }
 
     fn render_v2(&self, frame: &mut PluginFrame, params: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {
