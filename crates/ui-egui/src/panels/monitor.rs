@@ -127,7 +127,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     } else {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
-    let asked = asked_before(app, prefix, key, playing);
+    let mut asked = asked_before(app, prefix, key, playing);
+    let same_clips = if playing { None } else { finished_of_same_clips(app, key, rate) };
+    if let Some(k) = same_clips {
+        asked.insert(0, k);
+    }
     let tex_name = if channel {
         format!("monitor-{prefix}-{display:?}")
     } else if grid {
@@ -137,12 +141,15 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     };
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
-    let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
+    // a finished frame of the same clips comes before one that may be from before a cut
+    let frames = if same_clips.is_some() { 0 } else { app.frames.plan_lookback(key.target, rate.as_f64()) };
+    let back = crate::frames::Lookback { frames, dir: dir.unwrap_or(1) };
     let (shown, on_screen) = if use_gpu {
         let found = app
             .frames
             .get_plan(&key)
             .map(|p| (key, p))
+            .or_else(|| same_clips.and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))))
             .or_else(|| app.frames.nearest_plan(key, back))
             .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
             .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
@@ -776,6 +783,32 @@ pub(crate) fn asked_before(app: &mut FilmcraftApp, prefix: &str, key: FrameKey, 
     before
 }
 
+/// A finished frame to show while `key` waits for a plug-in: the closest one with the same clips
+/// in it. Plug-ins take turns and may need seconds, while a frame beside the clip or in a gap is
+/// ready at once, so the newest finished frame would be one without the clip. `None` where no
+/// plug-in is used: other frames are quick, and the usual stand-ins follow the mouse.
+fn finished_of_same_clips(app: &FilmcraftApp, key: FrameKey, rate: filmcraft_time::FrameRate) -> Option<FrameKey> {
+    let (Target::Sequence(id) | Target::SequenceLive(id) | Target::SequencePlan(id, _)) = key.target else { return None };
+    let (from, to) = plugin_stretch(app.session.project.sequence(id)?, rate.tick_of(key.frame))?;
+    app.frames.nearest_inside(key, |f| (from..to).contains(&rate.tick_of(f)))
+}
+
+/// The stretch around `t` in which the picture is made of the same clips. `None` when no plug-in
+/// has a part in the picture at `t`.
+fn plugin_stretch(seq: &filmcraft_project::Sequence, t: Tick) -> Option<(Tick, Tick)> {
+    let plugin = |e: &filmcraft_project::EffectInstance| e.enabled && e.effect.starts_with(filmcraft_project::effect::PLUGIN_PREFIX);
+    let used = seq.video_tracks.iter().any(|track| {
+        track.item_at(t).is_some_and(|it| it.enabled && it.effects.iter().any(plugin)) || track.transition_at(t).is_some_and(|x| plugin(&x.effect))
+    });
+    if !used {
+        return None;
+    }
+    let cuts = || seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| [it.start, it.end()]);
+    let from = cuts().filter(|c| *c <= t).max()?;
+    let to = cuts().filter(|c| *c > t).min()?;
+    Some((from, to))
+}
+
 /// 1 when playing forward, -1 backward.
 fn play_direction(speed: f64) -> i64 {
     if speed < 0.0 { -1 } else { 1 }
@@ -848,4 +881,39 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plugin_stretch;
+    use filmcraft_project::{Project, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    #[test]
+    fn a_stand_in_for_a_plugin_frame_shows_the_same_clips() {
+        let mut p = Project::new("Test");
+        let nest = p.new_sequence("Nest", SequenceSettings::default(), 1, 0, None);
+        let id = p.new_sequence("Sequence", SequenceSettings::default(), 2, 0, None);
+        let rate = FrameRate::FPS_24;
+        let at = |f| rate.tick_of(f);
+        // a background on frames 10 to 99, and over it a clip on 10 to 49 and one on 50 to 89
+        for (track, start, frames) in [(0, 10, 90), (1, 10, 40), (1, 50, 40)] {
+            let item = p.make_track_item(nest, TrackKind::Video, at(start), TimeRange::new(Tick::ZERO, at(frames)), rate).unwrap();
+            p.sequence_mut(id).unwrap().video_tracks[track].items.push(item);
+        }
+        let stretch = |p: &Project, f| plugin_stretch(p.sequence(id).unwrap(), at(f));
+        assert_eq!(stretch(&p, 20), None, "no plug-in: the usual stand-ins");
+
+        let item = &mut p.sequence_mut(id).unwrap().video_tracks[1].items[0];
+        let mut effect = item.effects[0].clone();
+        effect.effect = "plugin:org.test.key".into();
+        effect.enabled = true;
+        item.effects.push(effect);
+        assert_eq!(stretch(&p, 10), Some((at(10), at(50))));
+        assert_eq!(stretch(&p, 49), Some((at(10), at(50))));
+        assert_eq!([stretch(&p, 5), stretch(&p, 50), stretch(&p, 95), stretch(&p, 120)], [None; 4]);
+
+        p.sequence_mut(id).unwrap().video_tracks[1].items[0].effects.last_mut().unwrap().enabled = false;
+        assert_eq!(stretch(&p, 20), None, "switched off");
+    }
 }

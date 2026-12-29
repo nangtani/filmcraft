@@ -433,6 +433,9 @@ impl PluginHost for Host<'_> {
     fn frame_range(&self) -> Option<(f64, f64)> {
         self.cx.env.map(|env| (0.0, env.clip_seconds()))
     }
+    fn cancelled(&self) -> bool {
+        filmcraft_media::cancel::cancelled()
+    }
 }
 
 /// Run `f` on a thread pool of its own and wait without taking other work.
@@ -506,9 +509,11 @@ fn find(e: &EffectInstance) -> Option<Arc<dyn EffectPlugin>> {
     registry().read().unwrap_or_else(PoisonError::into_inner).get(e.effect.as_str()).cloned()
 }
 
-/// Remember whether a render of `e` worked, and pass its result on.
+/// Remember whether a render of `e` worked, and pass its result on. One given up because nobody
+/// wants it any more says nothing about the plug-in.
 fn note<T>(e: &EffectInstance, result: Result<T, String>) -> Option<T> {
     match result {
+        Err(_) if filmcraft_media::cancel::cancelled() => None,
         Err(reason) => {
             note_failure(e, reason);
             None
@@ -722,6 +727,9 @@ impl PluginHost for Bridge<'_> {
     }
     fn transition(&self) -> Option<TransitionSpan> {
         Some(TransitionSpan { duration: self.scene.tr.duration.seconds(), to_range: self.range(1) })
+    }
+    fn cancelled(&self) -> bool {
+        filmcraft_media::cancel::cancelled()
     }
 }
 

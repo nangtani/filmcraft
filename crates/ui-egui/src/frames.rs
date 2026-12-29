@@ -946,6 +946,17 @@ impl FrameServer {
         })
     }
 
+    /// The cached frame closest to `key.frame`, either way, of those `inside`, for the same target
+    /// and revision. Of two equally close, the earlier. One much smaller than asked for doesn't count.
+    pub fn nearest_inside(&self, key: FrameKey, inside: impl Fn(i64) -> bool) -> Option<FrameKey> {
+        let fits = |k: &&FrameKey| k.target == key.target && k.revision == key.revision && k.size.saturating_mul(4) >= key.size && inside(k.frame);
+        let order = |k: &&FrameKey| (k.frame.abs_diff(key.frame), k.size != key.size, k.frame, k.size);
+        match key.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.keys().filter(fits).min_by_key(order).copied(),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.keys().filter(fits).min_by_key(order).copied(),
+        }
+    }
+
     /// While playing: the cached frame closest to `key.frame` on the side already played (within
     /// `max_back` frames; `dir` -1 plays in reverse, so higher frames lie behind) at the newest
     /// revision from `key.revision` back to `lag` revisions before it, image or plan as
@@ -1792,6 +1803,24 @@ mod tests {
         }
         finish(key(5, 0), budget);
         assert!(fs.get(&program).is_none(), "frames no longer on screen were kept outside the budget");
+    }
+
+    #[test]
+    fn the_closest_finished_frame_stays_inside_the_stretch() {
+        use super::{FrameServer, Rgba};
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame, revision| FrameKey { target: Target::Sequence(ItemId(1)), frame, size: 500, revision, draft: false };
+        let finish = |k| fs.shared.done.lock().unwrap().insert(k, Arc::new(Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        // the clip is on frames 10 to 49: 9 and 50 are finished gaps beside it
+        for k in [key(9, 1), key(50, 1), key(20, 1), key(40, 1), key(12, 0), FrameKey { size: 60, ..key(13, 1) }] {
+            finish(k);
+        }
+        let near = |frame| fs.nearest_inside(key(frame, 1), |f| (10..50).contains(&f)).map(|k| k.frame);
+        assert_eq!([near(11), near(29), near(30), near(31), near(49)], [Some(20), Some(20), Some(20), Some(40), Some(40)]);
+        assert_eq!(fs.nearest_inside(key(55, 1), |f| f >= 60), None);
     }
 
     #[test]

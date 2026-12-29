@@ -55,7 +55,11 @@ enum Kind {
     Timed,
     /// Writes a long line of bytes that aren't UTF-8 to stderr, then more, then inverts.
     Noisy,
+    /// Takes [`SLOW`], then fills the frame with red.
+    Slow,
 }
+
+const SLOW: Duration = Duration::from_millis(1500);
 
 struct Fake {
     m: PluginManifest,
@@ -104,6 +108,10 @@ impl EffectPlugin for Fake {
                     p[3] = *a as f32;
                 }
             }
+            Kind::Slow => {
+                std::thread::sleep(SLOW);
+                frame.pixels.iter_mut().for_each(|p| *p = [1.0, 0.0, 0.0, 1.0]);
+            }
             Kind::Crash => std::process::exit(3),
             Kind::Hang => {
                 let mut out = std::io::stdout();
@@ -140,12 +148,18 @@ impl Provider for FakeProvider {
             ("hang", Kind::Hang),
             ("noisy", Kind::Noisy),
             ("timed", Kind::Timed),
+            ("slow", Kind::Slow),
         ]
         .into_iter()
         .map(|(n, kind)| Arc::new(Fake { m: manifest(&format!("org.test.helper.{n}"), vec![amount()]), kind }) as Arc<dyn EffectPlugin>)
         .collect();
         (v, vec!["fake helper: a warning".into()])
     }
+}
+
+std::thread_local! {
+    /// From when on nobody wants what this thread renders.
+    static UNWANTED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// The host side of a render in these checks: the input at any time is a flat grey of that
@@ -194,6 +208,9 @@ impl PluginHost for TestHost {
     fn instance_key(&self) -> u64 {
         7
     }
+    fn cancelled(&self) -> bool {
+        UNWANTED.get().is_some_and(|at| std::time::Instant::now() >= at)
+    }
 }
 
 fn render(id: &str, pixels: &mut Vec<[f32; 4]>, w: u32, h: u32, amount: f64, nest: bool) -> Result<(), String> {
@@ -225,7 +242,7 @@ fn run_checks() -> bool {
     // Discovery + describe.
     let r = filmcraft_helper_host::scan_paths(std::slice::from_ref(&exe), false);
     let loaded = r["loaded"].as_array().map_or(0, Vec::len);
-    all &= check("scan registers the helper's effects", loaded == 7, &r);
+    all &= check("scan registers the helper's effects", loaded == 8, &r);
     all &= check("helper warnings are reported", r["errors"].to_string().contains("a warning"), &r);
     all &= check(
         "a second scan doesn't start it twice",
@@ -277,6 +294,25 @@ fn run_checks() -> bool {
         .collect();
     let results: Vec<_> = threads.into_iter().map(|t| t.join().map_err(|_| "thread panicked".to_string()).and_then(|r| r)).collect();
     all &= check("concurrent renders", results.iter().all(|r| matches!(r, Ok((_, v)) if (*v - 0.5).abs() < 1e-6)), &results);
+
+    // While one render has the helper, one that nobody wants any more leaves the queue, and one
+    // that is still wanted (an export) waits and gets its frame. What has started is finished.
+    let one = |id: &'static str, start: u64, unwanted: Option<u64>| {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(start));
+            let t0 = std::time::Instant::now();
+            UNWANTED.set(unwanted.map(|ms| t0 + Duration::from_millis(ms)));
+            let mut px = vec![[0.0, 0.0, 0.0, 1.0]; 4];
+            let r = render(id, &mut px, 2, 2, 1.0, false);
+            (r, px[0][0], t0.elapsed())
+        })
+    };
+    let started = one("org.test.helper.slow", 0, Some(700));
+    let (passed, wanted) = (one("org.test.helper.slow", 300, Some(100)), one("org.test.helper.invert", 300, None));
+    let (started, passed, wanted) = (started.join(), passed.join(), wanted.join());
+    all &= check("a render that has started is finished", matches!(started, Ok((Ok(()), 1.0, _))), &started);
+    all &= check("a waiting render that is no longer wanted leaves", matches!(&passed, Ok((Err(_), 0.0, t)) if *t < SLOW / 2), &passed);
+    all &= check("a waiting render that is wanted gets its turn", matches!(&wanted, Ok((Ok(()), 1.0, t)) if *t < SLOW * 2), &wanted);
 
     // A crash mid-render is an error, the frame is untouched, and the helper comes back.
     let mut px = vec![[0.5; 4]; 4];

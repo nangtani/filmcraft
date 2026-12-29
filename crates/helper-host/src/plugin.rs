@@ -452,6 +452,11 @@ pub trait PluginHost {
     fn transition(&self) -> Option<TransitionSpan> {
         None
     }
+    /// Nobody wants this render any more (a monitor has moved on to another frame), so one that is
+    /// still waiting for its turn can give up. Never true of an export.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 /// Parameter values for one render, flattened (see the module docs) with typed accessors.

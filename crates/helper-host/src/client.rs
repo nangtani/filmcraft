@@ -50,6 +50,9 @@ fn render_timeout() -> Duration {
     }
 }
 
+/// How often a render waiting for its turn looks whether it is still wanted.
+const CANCEL_POLL: Duration = Duration::from_millis(20);
+
 /// Timeout for start-up, `describe` and `load`, `FILMCRAFT_HELPER_LOAD_TIMEOUT` seconds
 /// (default 600: scanning large plug-in suites is slow).
 fn load_timeout() -> Duration {
@@ -241,7 +244,7 @@ impl Helper {
             generation: Mutex::new(0),
         });
         let (effects, errors) = {
-            let _turn = h.take_turn()?;
+            let _turn = h.take_turn(&|| false)?;
             // A helper that crashes while listing its effects (one bad plug-in) is given a
             // second and third chance: helpers remember what crashed them and skip it.
             let mut last = String::new();
@@ -289,7 +292,7 @@ impl Helper {
 
     /// Load effects from a path through the helper ([`Request::Load`]).
     pub fn load(&self, path: &str) -> Result<(Vec<RemoteEffect>, Vec<String>), String> {
-        let _turn = self.take_turn()?;
+        let _turn = self.take_turn(&|| false)?;
         let r = self.with_conn(|c| c.call(&Request::Load { path: path.to_string() }, load_timeout()));
         match r {
             Ok(Reply::Effects { effects, errors }) => {
@@ -312,7 +315,9 @@ impl Helper {
         }
     }
 
-    fn take_turn(&self) -> Result<TurnGuard<'_>, String> {
+    /// Wait for this thread's turn. Gives up once `cancelled` says so, unless it already has the
+    /// turn: what is waiting must not keep a frame that is still wanted waiting behind it.
+    fn take_turn(&self, cancelled: &dyn Fn() -> bool) -> Result<TurnGuard<'_>, String> {
         let me = turn_id();
         // Bounded, so a thread that can't get the helper (its holder waiting for work that a
         // blocked thread pool would have to do) fails instead of hanging forever.
@@ -321,11 +326,6 @@ impl Helper {
         let mut t = lock(&self.turn);
         loop {
             match t.owner {
-                None => {
-                    t.owner = Some(me);
-                    t.depth = 1;
-                    break;
-                }
                 Some(o) if o == me => {
                     if t.depth >= MAX_DEPTH {
                         return Err("effects through this helper are nested too deeply".into());
@@ -333,12 +333,18 @@ impl Helper {
                     t.depth += 1;
                     break;
                 }
+                _ if cancelled() => return Err("no longer needed".into()),
+                None => {
+                    t.owner = Some(me);
+                    t.depth = 1;
+                    break;
+                }
                 Some(_) => {
                     let left = deadline.map_or(limit, |d| d.saturating_duration_since(Instant::now()));
                     if left.is_zero() {
                         return Err(format!("the effect helper was busy for more than {} s", limit.as_secs()));
                     }
-                    t = self.turn_cv.wait_timeout(t, left).unwrap_or_else(PoisonError::into_inner).0;
+                    t = self.turn_cv.wait_timeout(t, left.min(CANCEL_POLL)).unwrap_or_else(PoisonError::into_inner).0;
                 }
             }
         }
@@ -540,8 +546,8 @@ impl Helper {
         Ok(c)
     }
 
-    fn padding(&self, req: Request) -> Result<u32, String> {
-        let _turn = self.take_turn()?;
+    fn padding(&self, req: Request, cancelled: &dyn Fn() -> bool) -> Result<u32, String> {
+        let _turn = self.take_turn(cancelled)?;
         match self.with_conn(|c| c.call(&req, render_timeout())) {
             Ok(Reply::Padding { pixels }) => Ok(pixels),
             Ok(Reply::Error { message }) => Err(message),
@@ -563,7 +569,7 @@ impl Helper {
         time: f64,
         host: &dyn PluginHost,
     ) -> Result<Option<Pressed>, Failure> {
-        let _turn = self.take_turn().map_err(Failure::Refused)?;
+        let _turn = self.take_turn(&|| host.cancelled()).map_err(Failure::Refused)?;
         // The generation of the process this render runs on: taken inside `with_conn`, which
         // may start the process (after a crash or `stop`), so it is never that of a dead one.
         let (at, base, started) = self.with_conn(|c| {
@@ -720,8 +726,10 @@ impl HelperEffect {
             frame_rate: host.map(|h| h.frame_rate()),
             frame_range: host.and_then(|h| h.frame_range()),
         };
-        match self.helper.padding(ask) {
+        let cancelled = || host.is_some_and(|h| h.cancelled());
+        match self.helper.padding(ask, &cancelled) {
             Ok(p) => p,
+            Err(_) if cancelled() => 0,
             Err(e) => {
                 log::warn!("helper effect `{}`: padding: {e}", self.manifest.id);
                 0

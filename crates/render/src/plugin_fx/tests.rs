@@ -89,6 +89,9 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
 
     e.params.get_mut("amount").unwrap().value = ParamValue::Float(0.0);
     let before = img.clone();
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    filmcraft_media::cancel::with_cancel(&flag, || crate::effects::apply(&mut img, &e, &context(0.5)));
+    assert_eq!(failures(&e.effect), None, "a frame nobody wants any more is no failure of the plug-in");
     crate::effects::apply(&mut img, &e, &context(0.5));
     assert_eq!(img, before);
     assert_eq!(failures(&e.effect), Some((1, "amount is zero".into())));
