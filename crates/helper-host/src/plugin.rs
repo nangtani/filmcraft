@@ -271,6 +271,10 @@ pub struct PluginManifest {
     /// ([`EffectPlugin::press`] with the parameter's id): it may set others then, as a preset menu does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notify: Vec<String>,
+    /// Whether it may ask for its layer at other times ([`PluginHost::input_at`]), so its picture also
+    /// depends on other frames.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_frames: bool,
 }
 
 impl PluginManifest {

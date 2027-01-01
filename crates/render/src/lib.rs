@@ -420,7 +420,7 @@ fn is_adjustment(project: &Project, item: &TrackItem) -> bool {
 /// with the layer's effects, faded by its opacity and opacity masks and limited to its
 /// (Motion-transformed) frame, and the blend mode it mixes with.
 ///
-/// Posterize Time and Echo read the tracks under it at other times through `env`; the other effects
+/// Posterize Time, Echo and some plug-ins read the tracks under it at other times through `env`; the other effects
 /// that need an [`vfx::FxEnv`] have none here.
 ///
 /// Without `other_times` they leave the picture as it is. That is for a track drawn alone, which has
@@ -806,19 +806,21 @@ pub(crate) fn with_effect_input<R>(
         frame_rate: ss.frame_rate.as_f64(),
         working: ss.color.working,
     };
-    let before = |img: &mut Image, cx: &effects::FxCtx| {
+    let before = |img: &mut Image, cx: &effects::FxCtx, other_frames: Option<&dyn vfx::FxEnv>| {
         for e in item.effects.iter().take(idx).filter(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e)) {
-            mask::apply_effect(img, e, cx);
+            let env = cx.env.or(other_frames.filter(|_| vfx::shows_other_frames(&e.effect)));
+            mask::apply_effect(img, e, &effects::FxCtx { env, ..*cx });
         }
     };
     if adjustment {
         // it works on the picture of the tracks under it
-        let mut below = seq.clone();
-        let track = below.video_tracks.iter().position(|tr| tr.items.iter().any(|i| i.id == item.id))?;
-        below.video_tracks.truncate(track);
-        let mut img = render_seq(project, &below, t, RenderOptions { working_output: true, ..opts }, sources);
-        before(&mut img, &cx);
-        return Some(f(img, &cx));
+        let track = seq.video_tracks.iter().position(|tr| tr.items.iter().any(|i| i.id == item.id))?;
+        let mut img = render_below(project, seq, t, opts, sources, track);
+        let (layer_size, layer_to_output) = ((img.w, img.h), Affine::IDENTITY);
+        let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want: 1.0, layer_size, layer_to_output, tc: &tc, below: Some(track) };
+        before(&mut img, &cx, Some(&env));
+        let reads = item.effects.get(idx).is_some_and(|e| vfx::shows_other_frames(&e.effect));
+        return Some(f(img, &effects::FxCtx { env: if reads { Some(&env) } else { None }, ..cx }));
     }
     let mut img = base_layer(project, seq, item, t, opts, sources, want)?;
     if by > 1 {
@@ -827,9 +829,9 @@ pub(crate) fn with_effect_input<R>(
     let mask_scale = img.w as f32 / src_size.0.max(1) as f32;
     let motion = reframe_cover(seq, item, src_size, motion_matrix(seq, item, src_size, source_par(project, item.item), mt));
     let m = motion.then_apply(&Affine::scale(1.0 / mask_scale as f64, 1.0 / mask_scale as f64));
-    let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (img.w, img.h), layer_to_output: m, tc: &tc };
+    let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (img.w, img.h), layer_to_output: m, tc: &tc, below: None };
     let cx = effects::FxCtx { px_scale: mask_scale.min(MAX_EFFECT_PX_SCALE), mask_scale, env: Some(&env), ..cx };
-    before(&mut img, &cx);
+    before(&mut img, &cx, None);
     Some(f(img, &cx))
 }
 

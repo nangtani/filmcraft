@@ -245,6 +245,14 @@ fn echo_averages_the_previous_frame() {
 }
 
 #[test]
+fn only_effects_that_read_other_frames_say_so() {
+    for (id, other_frames) in [("Echo", true), ("Invert", false), ("Mix", false)] {
+        let Some(p) = effect(&format!("org.filmcraft.test.{id}")) else { return };
+        assert_eq!(p.manifest().other_frames, other_frames, "{id}");
+    }
+}
+
+#[test]
 fn border_grows_and_paints_red() {
     let Some(p) = effect("org.filmcraft.test.Border") else { return };
     let (w, h) = (6, 4);

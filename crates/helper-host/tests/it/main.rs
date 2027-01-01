@@ -24,6 +24,7 @@ fn manifest(id: &str, params: Vec<PluginParam>) -> PluginManifest {
         transition: None,
         buttons: vec![],
         notify: vec![],
+        other_frames: false,
     }
 }
 

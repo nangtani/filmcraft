@@ -444,15 +444,26 @@ impl PluginHost for Host<'_> {
 /// shared pool, this thread would pick up other frames while it waits, and threads doing part of
 /// the answer could pick up a frame that needs the helper and block on that turn: neither would
 /// finish. The answer still acts as this thread for the helper, so an effect of the same helper
-/// inside it goes through.
+/// inside it goes through. An answer that asks again, as plug-ins on adjustment layers over each
+/// other do, holds one thread of its pool while it waits, so each level has a pool of its own.
 fn elsewhere<R: Send>(f: impl FnOnce() -> R + Send) -> Option<R> {
-    static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    let pool = POOL
-        .get_or_init(|| {
+    thread_local! {
+        /// How many answers this thread is inside of.
+        static LEVEL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    static POOLS: Mutex<Vec<Arc<rayon::ThreadPool>>> = Mutex::new(Vec::new());
+    let level = LEVEL.get();
+    let pool = {
+        let mut pools = POOLS.lock().unwrap_or_else(PoisonError::into_inner);
+        // (a level is only reached from a thread of the one before it)
+        if pools.len() <= level {
             let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 16);
-            rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|i| format!("filmcraft-plugin-input-{i}")).build().ok()
-        })
-        .as_ref()?;
+            let name = move |i| format!("filmcraft-plugin-input-{level}-{i}");
+            let made = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(name).start_handler(move |_| LEVEL.set(level + 1)).build();
+            pools.push(Arc::new(made.ok()?));
+        }
+        pools.get(level)?.clone()
+    };
     let (turn, hints) = (turn_id(), filmcraft_media::cancel::Context::current());
     std::thread::scope(|s| {
         let run = move || pool.install(|| hints.run(|| with_turn_id(turn, f)));
@@ -572,6 +583,11 @@ pub struct Pressed {
 pub fn hears(id: &str, param: &str) -> bool {
     id.starts_with(PLUGIN_PREFIX)
         && registry().read().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|p| p.manifest().notify.iter().any(|n| n == param))
+}
+
+/// Whether `id` is a plug-in effect that may read its layer at other times.
+pub(crate) fn shows_other_frames(id: &str) -> bool {
+    id.starts_with(PLUGIN_PREFIX) && registry().read().unwrap_or_else(PoisonError::into_inner).get(id).is_some_and(|p| p.manifest().other_frames)
 }
 
 /// Press `button` of the plug-in effect at `effect` on `clip`, with the effect as it is at timeline
@@ -760,4 +776,4 @@ pub(crate) fn transition(scene: &TransitionScene, a: &Image, b: &Image) -> Optio
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

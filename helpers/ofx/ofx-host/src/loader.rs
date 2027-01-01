@@ -400,6 +400,9 @@ fn describe_in_context(
         return Err(format!("{ofx_id}: describes no Output clip"));
     }
     let input_name = input_clip(context, &clip_infos).unwrap_or_default();
+    // the specification wants it said of the effect and of the clip; some plug-ins only do one
+    let mut other_frames = desc.props.flag(IE_TEMPORAL_CLIP_ACCESS, false);
+    desc.each_clip(|c| other_frames |= c.name == input_name && c.props.flag(IE_TEMPORAL_CLIP_ACCESS, false));
     let layer_clips: Vec<String> = clip_infos.iter().filter(|(n, ..)| n != CLIP_OUTPUT && *n != input_name).map(|(n, ..)| n.clone()).collect();
     let transition = context == CTX_TRANSITION;
     if transition {
@@ -460,6 +463,7 @@ fn describe_in_context(
         // a transition's settings are not shown with buttons
         buttons: if transition.is_some() { Vec::new() } else { mapped.buttons },
         notify: if transition.is_some() { Vec::new() } else { notify },
+        other_frames,
         transition,
     };
     let source = bin.to_string_lossy().into_owned();

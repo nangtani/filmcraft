@@ -19,7 +19,7 @@
 //! Because positions are relative, a ripple edit that moves a segment along the timeline keeps
 //! its hash (and its preview); only the segments whose content changed get a new hash. Effects
 //! that print absolute sequence time (the Timecode effect) also hash the absolute start frame.
-//! An adjustment layer with Posterize Time or Echo shows the tracks under it at other times, and those
+//! An adjustment layer with Posterize Time, Echo or a plug-in that reads other frames shows the tracks under it at other times, and those
 //! may read any track (a matte, also on a track that is off). Its segments hash every video track, and
 //! the absolute start frame, as no frame comes before the sequence.
 //! The hash is computed from the serde JSON form of those values, so it is stable across

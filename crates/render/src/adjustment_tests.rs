@@ -768,19 +768,76 @@ fn a_clip_keyed_by_the_layer_that_echoes_it_does_not_ask_for_itself() {
             self.0.source(item)
         }
     }
-    let reads = |echoes: u32| {
+    let hold = crate::plugin_fx::tests::hold(true);
+    let reads = |echoes: u32, plugin: bool| {
         let (mut s, under, adj) = moving();
         fx(&mut s, under, "track_matte");
         set(&mut s, under, "track_matte", "matte", ParamValue::Choice(2));
         fx(&mut s, adj, "echo");
         set(&mut s, adj, "echo", "time", ParamValue::Float(0.01));
         set(&mut s, adj, "echo", "count", ParamValue::Float(echoes as f64));
+        if plugin {
+            fx(&mut s, adj, hold);
+        }
         let sources = Counted(&s.map, AtomicUsize::new(0));
-        render_sequence(&s.p, s.seq, R.tick_of(12), RenderOptions { scale: 0.25, ..Default::default() }, &sources);
+        render_sequence(&s.p, s.seq, R.tick_of(13), RenderOptions { scale: 0.25, ..Default::default() }, &sources);
         sources.1.into_inner()
     };
     // one more picture per echo, and not that many times as many at every depth
-    let [none, one, two] = [0, 1, 2].map(reads);
+    let [none, one, two] = [0, 1, 2].map(|n| reads(n, false));
     assert!(none > 0);
     assert_eq!([one, two], [2 * none, 3 * none]);
+    // a plug-in that reads other frames (every other one is a held one) asks for one more at most
+    assert!(reads(0, true) <= 2 * none);
+}
+
+#[test]
+fn a_plugin_that_reads_other_frames_holds_the_tracks_below() {
+    let hold = crate::plugin_fx::tests::hold(true);
+    let (mut s, _, adj) = moving();
+    let plain: Vec<Image> = (0..6).map(|f| shot(&s, f)).collect();
+    fx(&mut s, adj, hold);
+    let even = |s: &Scene, what: &str| {
+        for f in 0..6 {
+            let d = max_diff(&shot(s, f), &plain[(f / 2 * 2) as usize]);
+            assert!(d < 1e-5, "{what}, frame {f}: {d}");
+        }
+    };
+    even(&s, "one layer");
+    let plan = plan::plan_frame(&s.p, s.seq, R.tick_of(3), RenderOptions { scale: 0.25, ..Default::default() }, plan::DeviceCaps::ALL, &s.map);
+    assert!(max_diff(&plan::execute_cpu(&plan), &plain[2]) < 1e-5);
+    let top = adjustment(&mut s.p, s.seq, 2);
+    fx(&mut s, top, hold);
+    even(&s, "two layers");
+}
+
+#[test]
+fn a_plugins_button_on_an_adjustment_layer_gets_other_frames() {
+    let (mut s, _, adj) = moving();
+    for (other_frames, got) in [(true, 1), (false, 0)] {
+        let id = crate::plugin_fx::tests::hold(other_frames);
+        fx(&mut s, adj, id);
+        let at = clip(&mut s, adj).effects.iter().position(|e| e.effect == id).unwrap();
+        let pressed = crate::plugin_fx::press(&s.p, s.seq, adj, at, "go", R.tick_of(20), &s.map).unwrap();
+        assert_eq!(pressed.changed.len(), got, "{id}");
+    }
+}
+
+#[test]
+fn the_preview_of_a_plugin_layer_depends_on_other_frames_if_the_plugin_does() {
+    for other_frames in [true, false] {
+        let (mut s, under, adj) = moving();
+        let id = crate::plugin_fx::tests::hold(other_frames);
+        fx(&mut s, adj, id);
+        // V1 ends at frame 24 and another clip follows; the layer covers both
+        let item = clip(&mut s, under).item;
+        clip(&mut s, under).duration = R.tick_of(24);
+        let second = place(&mut s.p, s.seq, 0, item);
+        clip(&mut s, second).start = R.tick_of(24);
+        let hash =
+            |s: &Scene| crate::preview::video_segments(&s.p, s.seq).iter().find(|g| g.first_frame <= 30 && g.first_frame + g.frames > 30).unwrap().hash.clone();
+        let before = hash(&s);
+        fx(&mut s, under, "invert");
+        assert_eq!(hash(&s) != before, other_frames, "{id}");
+    }
 }

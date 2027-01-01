@@ -136,6 +136,7 @@ fn a_plugin_button_saves_what_it_set_as_one_undo_step() {
         transition: None,
         buttons: vec![PluginButton { id: "measure".into(), name: "Measure It".into(), group: String::new(), at: 1 }],
         notify: vec![],
+        other_frames: false,
     };
     register_plugin(std::sync::Arc::new(Measure(manifest))).unwrap();
     filmcraft_render::plugin_fx::scan_paths(&[]);
@@ -255,6 +256,7 @@ fn a_plugin_preset_menu_fills_in_the_other_settings_in_the_same_undo_step() {
         transition: None,
         buttons: vec![],
         notify: vec!["preset".into()],
+        other_frames: false,
     };
     register_plugin(std::sync::Arc::new(Presets(manifest))).unwrap();
     filmcraft_render::plugin_fx::scan_paths(&[]);

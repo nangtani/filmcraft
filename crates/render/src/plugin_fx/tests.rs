@@ -72,6 +72,7 @@ fn a_plugin_effect_renders_in_display_colour_and_a_failure_leaves_the_layer() {
         transition: None,
         buttons: vec![],
         notify: vec![],
+        other_frames: false,
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(Fake(manifest))).unwrap();
     assert!(register() >= 1);
@@ -129,6 +130,7 @@ fn a_size_given_as_a_part_of_the_picture_reaches_the_plugin_in_pixels() {
         transition: None,
         buttons: vec![],
         notify: vec![],
+        other_frames: false,
     };
     let made = definition("plugin:org.test.sizes", &m);
     assert_eq!(made.sizes, [("across", (0.25, 0.0)), ("up", (0.0, 0.5)), ("set", (0.0, 0.5))]);
@@ -157,6 +159,7 @@ fn a_curve_reaches_the_plugin_in_its_own_units() {
             transition: None,
             buttons: vec![],
             notify: vec![],
+            other_frames: false,
         };
         let mut e = filmcraft_project::find_effect("invert").unwrap().instance();
         e.params.insert("curve".into(), curve);
@@ -267,6 +270,7 @@ fn a_button_gets_the_effects_input_and_only_what_it_set_comes_back() {
         // after the 3D point (two rows here), and after everything, two of which have no row
         buttons: vec![button("go", 6), button("fail", 12)],
         notify: vec![],
+        other_frames: false,
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeButton(manifest))).unwrap();
     register();
@@ -402,6 +406,7 @@ fn a_plugin_transition_reads_both_clips_at_any_time_and_fails_to_a_cut() {
         transition: Some(TransitionParams { to: "SourceTo".into(), progress: "Transition".into(), frames: None }),
         buttons: vec![],
         notify: vec![],
+        other_frames: false,
     };
     filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeBridge(manifest))).unwrap();
     register();
@@ -467,4 +472,72 @@ fn our_own_plugins_have_a_folder_of_their_own() {
     for id in ["net.sf.openfx.grainplugin", "wtf.vala_ntscrs", "localhost.fx"] {
         assert_eq!(folder(id), ["OFX"], "{id}");
     }
+}
+
+/// An answer may ask again, more often than a pool has threads.
+#[test]
+fn answers_inside_answers_do_not_run_out_of_threads() {
+    fn ask(more: usize) -> usize {
+        elsewhere(|| (0..100usize).into_par_iter().map(|_| 1).sum::<usize>() + if more > 0 { ask(more - 1) } else { 0 }).unwrap()
+    }
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || done.send(ask(20)));
+    assert_eq!(wait.recv_timeout(std::time::Duration::from_secs(60)), Ok(2100));
+}
+
+/// Shows its layer as it was at the last even frame of a 24 fps sequence, and says so or not. Its button
+/// sets `got` when it gets that frame.
+struct FakeHold(PluginManifest);
+
+impl EffectPlugin for FakeHold {
+    fn manifest(&self) -> &PluginManifest {
+        &self.0
+    }
+    fn render(&self, _: &mut PluginFrame, _: &PluginParams, _: f64) -> Result<(), String> {
+        Err("it needs the host".into())
+    }
+    fn render_v2(&self, frame: &mut PluginFrame, _: &PluginParams, time: f64, host: &dyn PluginHost) -> Result<(), String> {
+        let held = (time * 12.0 + 1e-6).floor() / 12.0;
+        if let Some(img) = host.input_at(held) {
+            assert_eq!((img.width, img.height), (frame.width, frame.height));
+            frame.pixels.copy_from_slice(&img.pixels);
+        }
+        Ok(())
+    }
+    fn press(
+        &self,
+        _: &str,
+        _: &mut PluginFrame,
+        params: &PluginParams,
+        time: f64,
+        host: &dyn PluginHost,
+    ) -> Result<filmcraft_helper_host::plugin::Pressed, String> {
+        let got = host.input_at(time - 1.0 / 24.0).is_some();
+        Ok(filmcraft_helper_host::plugin::Pressed { flat: vec![f64::from(u8::from(got))], texts: params.texts.to_vec(), message: None })
+    }
+}
+
+/// The id of the plug-in effect above.
+pub(crate) fn hold(other_frames: bool) -> &'static str {
+    let _list = LIST.lock().unwrap_or_else(PoisonError::into_inner);
+    let (id, full) = if other_frames { ("org.test.hold", "plugin:org.test.hold") } else { ("org.test.nohold", "plugin:org.test.nohold") };
+    let manifest = PluginManifest {
+        api: 2,
+        id: id.into(),
+        name: id.into(),
+        category: "Test".into(),
+        version: String::new(),
+        author: String::new(),
+        description: String::new(),
+        params: vec![slider("got", 0.0)],
+        transition: None,
+        buttons: vec![filmcraft_helper_host::plugin::PluginButton { id: "go".into(), name: "GO".into(), group: String::new(), at: 0 }],
+        notify: vec![],
+        other_frames,
+    };
+    if !registry().read().unwrap_or_else(PoisonError::into_inner).contains_key(full) {
+        filmcraft_helper_host::plugin::register_plugin(Arc::new(FakeHold(manifest))).unwrap();
+        register();
+    }
+    full
 }
